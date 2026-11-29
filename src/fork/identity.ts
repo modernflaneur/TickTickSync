@@ -12,13 +12,18 @@
 /** The original plugin's id. */
 export const ORIGINAL_PLUGIN_ID = 'tickticksync';
 
-/** Fields of the original's data.json that are never copied. */
-const NOT_COPIED = ['token'] as const;
+/**
+ * Fields of the original's data.json that are never copied: the sign-in token,
+ * and the user name and password that versions before 1.0.10 kept (upstream's
+ * migration deletes them, but only after the copy would have been saved).
+ */
+const NOT_COPIED = ['token', 'password', 'username'] as const;
 
 /**
  * The settings to copy from the original's data.json text, or null when there
- * is nothing usable to copy. The TickTick sign-in token is left out: the fork
- * never writes it anywhere, and the user signs in once in the fork's settings.
+ * is nothing usable to copy. The TickTick sign-in token (and a legacy user
+ * name and password) are left out: the fork never writes them anywhere, and
+ * the user signs in once in the fork's settings.
  * Everything else is kept as saved, including `version`, so the fork does not
  * run the original's data migrations a second time.
  */
@@ -49,4 +54,59 @@ export function originalDataPath(configDir: string): string {
 export function originalIsEnabled(ownId: string, enabledPlugins: { has(id: string): boolean } | undefined): boolean {
 	if (ownId === ORIGINAL_PLUGIN_ID) return false;
 	return !!enabledPlugins?.has(ORIGINAL_PLUGIN_ID);
+}
+
+/** Reading and writing the fork's own data.json. */
+export interface SettingsFile {
+	load(): Promise<Record<string, unknown> | null | undefined>;
+	save(data: Record<string, unknown>): Promise<void>;
+}
+
+/**
+ * The first-load copy of the original's settings is saved only while the
+ * fork's own data.json is still empty, or still holds what this copy wrote.
+ * The file is read again just before each write, because vault sync can bring
+ * in the fork's settings from the other device at any moment: settings that
+ * arrived never get overwritten (`lost` is then true).
+ */
+export class FirstLoadCopy {
+	private lastSaved: string | null = null;
+	lost = false;
+
+	constructor(private readonly file: SettingsFile) {}
+
+	/** Save, unless other settings are there now. True when saved. */
+	async save(data: Record<string, unknown>): Promise<boolean> {
+		if (this.lost) return false;
+		const onDisk = await this.file.load();
+		if (onDisk !== null && onDisk !== undefined && JSON.stringify(onDisk) !== this.lastSaved) {
+			this.lost = true;
+			return false;
+		}
+		await this.file.save(data);
+		this.lastSaved = JSON.stringify(data);
+		return true;
+	}
+}
+
+/**
+ * Checked before each sync and each event the fork acts on, not only at
+ * start-up: if the original is switched on while the fork runs, the fork
+ * stops acting (both open one database). The warning is shown once.
+ */
+export class StandDown {
+	private warned = false;
+
+	constructor(private readonly ownId: string, private readonly enabledPlugins: () => { has(id: string): boolean } | undefined, private readonly warn: () => void) {}
+
+	/** True while the original is on; the fork must then do nothing. */
+	now(): boolean {
+		const on = originalIsEnabled(this.ownId, this.enabledPlugins());
+		if (on && !this.warned) {
+			this.warned = true;
+			this.warn();
+		}
+		if (!on) this.warned = false;
+		return on;
+	}
 }

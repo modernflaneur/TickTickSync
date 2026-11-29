@@ -137,7 +137,7 @@ export class EventHandlerService {
 		// Create event - ensure new files are registered in metadata
 		this.plugin.registerEvent(
 			this.app.vault.on('create', async (file) => {
-				if (file instanceof TFolder || !getSettings().token) {
+				if (file instanceof TFolder || !getSettings().token || this.plugin.originalIsOn?.()) { // Brainforest fork: original switched on
 					return;
 				}
 
@@ -153,7 +153,7 @@ export class EventHandlerService {
 		// Delete event
 		this.plugin.registerEvent(
 			this.app.vault.on('delete', async (file) => {
-				if (file instanceof TFolder || !getSettings().token) {
+				if (file instanceof TFolder || !getSettings().token || this.plugin.originalIsOn?.()) { // Brainforest fork: original switched on
 					return;
 				}
 
@@ -167,7 +167,7 @@ export class EventHandlerService {
 		// Rename event
 		this.plugin.registerEvent(
 			this.app.vault.on('rename', async (file, oldPath) => {
-				if (file instanceof TFolder || !getSettings().token) {
+				if (file instanceof TFolder || !getSettings().token || this.plugin.originalIsOn?.()) { // Brainforest fork: original switched on
 					return;
 				}
 
@@ -182,7 +182,8 @@ export class EventHandlerService {
 		this.plugin.registerEvent(
 			this.app.vault.on('modify', async (file) => {
 				try {
-					if (!getSettings().token) {
+					// Brainforest fork: nothing while the original is switched on
+					if (!getSettings().token || this.plugin.originalIsOn?.()) {
 						return;
 					}
 
