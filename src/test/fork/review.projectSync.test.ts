@@ -34,7 +34,7 @@ vi.mock('obsidian', () => {
 vi.mock('@/utils/logger', () => ({ default: { debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const projectsTable = new Map<string, { id: string; project: IProject }>();
-const filesTable = new Map<string, { path: string; defaultProjectId?: string; defaultFromProperty?: boolean }>();
+const filesTable = new Map<string, { path: string; defaultProjectId?: string; defaultFromProperty?: boolean; adoptedFromProperty?: boolean }>();
 
 vi.mock('@/db/dexie', () => ({
 	db: {
@@ -129,6 +129,28 @@ describe('a list renamed in TickTick (review finding 2)', () => {
 		expect(vaultRename).toHaveBeenCalled();
 		expect(updateFilePath).toHaveBeenCalledWith('Garden.md', 'Garden beds.md');
 		expect(notices).toHaveLength(0);
+	});
+});
+
+describe('a list renamed in TickTick (third review, finding 2)', () => {
+	beforeEach(() => {
+		projectsTable.clear();
+		filesTable.clear();
+		notices.length = 0;
+	});
+
+	it("asks before renaming a note adopted by its property, even when it is named after the list", async () => {
+		const { svc, updateFilePath, vaultRename, renameFile } = makeService(['Projects/Garden.md']);
+		projectsTable.set('list-1', { id: 'list-1', project: { id: 'list-1', name: 'Garden' } as IProject });
+		filesTable.set('Projects/Garden.md', { path: 'Projects/Garden.md', defaultProjectId: 'list-1', defaultFromProperty: true, adoptedFromProperty: true });
+
+		await svc.checkProjectRename('list-1', 'Outdoors');
+
+		expect(vaultRename).not.toHaveBeenCalled();
+		expect(renameFile).not.toHaveBeenCalled();
+		expect(updateFilePath).not.toHaveBeenCalled();
+		expect(notices).toHaveLength(1);
+		expect(notices[0].text).toContain('Projects/Garden.md');
 	});
 });
 

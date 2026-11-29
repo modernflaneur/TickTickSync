@@ -35,6 +35,15 @@ export class RecordRebuildService {
 
 	constructor(private readonly app: App, private readonly plugin: TickTickSync) {}
 
+	/**
+	 * True while the original plugin is switched on: the two share one
+	 * database, so nothing here writes to it then (its own listeners and
+	 * deferred jobs included, not only the plugin's sync and events).
+	 */
+	private standingDown(): boolean {
+		return !!this.plugin.originalIsOn?.();
+	}
+
 	/** Notes in TickTickSync's backup folder never count as holding a task. */
 	isIgnored(path: string): boolean {
 		const backup = folderOf(getSettings().bkupFolder);
@@ -137,7 +146,7 @@ export class RecordRebuildService {
 	/** Run the rebuild once per session, before the first synchronization. */
 	async ensureRun(): Promise<void> {
 		// the database is opened by initDB(); until then there is no record to rebuild
-		if (this.ran || !db) return;
+		if (this.ran || !db || this.standingDown()) return;
 		this.ran = true;
 		try {
 			await this.run();
@@ -152,6 +161,10 @@ export class RecordRebuildService {
 	 */
 	async run(): Promise<RebuildPlan> {
 		return await doWithLock(LOCK_TASKS, async () => {
+			if (this.standingDown()) {
+				this.ran = false;
+				return emptyPlan();
+			}
 			const started = performance.now();
 			await this.scanVault();
 			if (!this.index.complete) {
@@ -165,15 +178,23 @@ export class RecordRebuildService {
 				}
 				return emptyPlan();
 			}
-			const tasks = (await db.tasks.toArray()).map((lt) => ({ localId: lt.localId, taskId: lt.taskId, file: lt.file ?? '', deleted: !!lt.deleted }));
+			const tasks = (await db.tasks.toArray()).map((lt) => ({ localId: lt.localId, taskId: lt.taskId, file: lt.file ?? '', deleted: !!lt.deleted, list: lt.task?.projectId }));
 			const files = (await db.files.toArray()).map((f) => ({ path: f.path, defaultProjectId: f.defaultProjectId, defaultFromProperty: f.defaultFromProperty, heldNewTasks: f.heldNewTasks }));
+			const knownLists = await this.knownLists();
+			// the lists the sync counts as existing (VaultSyncCoordinator): a task
+			// of any other list has its lines removed there without a question
+			const liveLists = new Set(knownLists);
+			const settingsDefault = getSettings().defaultProjectId;
+			if (settingsDefault) liveLists.add(settingsDefault);
+			for (const f of files) if (f.defaultProjectId) liveLists.add(f.defaultProjectId);
 			const gone = await this.goneNotes([...tasks.map((t) => t.file), ...files.map((f) => f.path)]);
 			const plan = planRecordRebuild({
 				tasks,
 				files,
 				index: this.index,
 				exists: (path) => !gone.has(path),
-				knownLists: await this.knownLists(),
+				knownLists,
+				liveLists,
 				fullVaultSync: !!getSettings().enableFullVaultSync,
 			});
 			await this.apply(plan);
@@ -222,7 +243,12 @@ export class RecordRebuildService {
 			const row = await db.files.get(d.path);
 			if ((row?.defaultProjectId ?? undefined) !== (d.was ?? undefined)) continue;
 			const keepHold = !!d.list && row?.defaultProjectId === d.list && !!row?.heldNewTasks;
-			await db.files.put({ ...row, path: d.path, defaultProjectId: d.list, defaultFromProperty: d.fromProperty, heldNewTasks: (!!d.hold || keepHold) || undefined });
+			// the note became the list's note here only through its property (this
+			// device's record didn't have it as the list's note): whatever its name,
+			// it isn't the plugin's own list note, so it is never renamed or moved
+			// without the user's button
+			const adopted = !!d.list && d.fromProperty && (row?.defaultProjectId !== d.list || !!row?.adoptedFromProperty);
+			await db.files.put({ ...row, path: d.path, defaultProjectId: d.list, defaultFromProperty: d.fromProperty, heldNewTasks: (!!d.hold || keepHold) || undefined, adoptedFromProperty: adopted || undefined });
 		}
 	}
 
@@ -266,16 +292,43 @@ export class RecordRebuildService {
 			const key = `held:${row.path}`;
 			if (this.reported.has(key)) continue;
 			this.reported.add(key);
-			const list = row.defaultProjectId ? (await db.projects.get(row.defaultProjectId))?.project?.name ?? row.defaultProjectId : 'its list';
-			log.info(`${row.path} became the note of list ${list} from its ${LIST_PROPERTY} property and holds ${waiting} task(s) not in TickTick yet. They wait for the user.`);
-			actionNotice(
-				`TickTickSync: "${row.path}" is now the note of list "${list}" (from its ${LIST_PROPERTY} property). It has ${waiting} task(s) that are not in TickTick yet. Nothing is sent until you choose.`,
-				'Send them to TickTick',
-				async () => {
-					if (await this.sendHeldTasks(row.path)) new Notice(`They are sent at the next sync.`);
-				},
-			);
+			await this.askHeld(row.path, row.defaultProjectId, waiting);
 		}
+	}
+
+	/** The Notice with the "Send them to TickTick" button for one held note. */
+	private async askHeld(path: string, listId: string | undefined, waiting: number | undefined): Promise<void> {
+		this.reminded.set(path, Date.now());
+		const list = listId ? (await db.projects.get(listId))?.project?.name ?? listId : 'its list';
+		const count = waiting ? `${waiting} task(s)` : 'tasks';
+		log.info(`${path} became the note of list ${list} from its ${LIST_PROPERTY} property and holds ${count} not in TickTick yet. They wait for the user.`);
+		actionNotice(
+			`TickTickSync: "${path}" is now the note of list "${list}" (from its ${LIST_PROPERTY} property). It has ${count} that are not in TickTick yet. Nothing is sent until you choose.`,
+			'Send them to TickTick',
+			async () => {
+				if (await this.sendHeldTasks(path)) new Notice(`They are sent at the next sync.`);
+			},
+		);
+	}
+
+	/** when each held note's Notice was last shown */
+	private readonly reminded = new Map<string, number>();
+
+	/**
+	 * A new task line in a held note was not sent (for example one typed in
+	 * the editor): show the note's button again, at most every five minutes,
+	 * so the user can still let its tasks go.
+	 */
+	remindHeld(path: string): void {
+		if (!db || this.standingDown()) return;
+		if (Date.now() - (this.reminded.get(path) ?? 0) < 5 * 60 * 1000) return;
+		this.reminded.set(path, Date.now());
+		void (async () => {
+			const row = await db.files.get(path);
+			if (!row?.heldNewTasks) return;
+			const waiting = this.index.complete ? unsyncedIn(this.index.facts(path), !!getSettings().enableFullVaultSync) : undefined;
+			await this.askHeld(path, row.defaultProjectId, waiting);
+		})().catch((error) => log.warn(`Could not show the held tasks of ${path}`, error));
 	}
 
 	/** Write the plan to the database. Only the record changes. */
@@ -303,8 +356,9 @@ export class RecordRebuildService {
 	 * before; the next start-up clears what is left.
 	 */
 	async clearGoneEntry(path: string): Promise<boolean> {
-		if (!db) return false;
+		if (!db || this.standingDown()) return false;
 		return await doWithLock(LOCK_TASKS, async () => {
+			if (this.standingDown()) return false;
 			if ((await this.goneNotes([path])).size === 0) return false;
 			const entry = await db.files.get(path);
 			if (!entry || entry.defaultProjectId) return false;
@@ -350,13 +404,13 @@ export class RecordRebuildService {
 	 * carried in by vault sync). The default notes follow; tasks are not moved.
 	 */
 	async followListProperties(): Promise<void> {
-		if (!db || !this.index.complete) return;
+		if (!db || !this.index.complete || this.standingDown()) return;
 		await doWithLock(LOCK_TASKS, async () => this.follow());
 	}
 
 	/** followListProperties without the lock; `alsoKnown` are list ids just fetched from TickTick. */
 	private async follow(alsoKnown: Iterable<string> = []): Promise<void> {
-		if (!db || !this.index.complete) return;
+		if (!db || !this.index.complete || this.standingDown()) return;
 		const files = await db.files.toArray();
 		const taskFiles = (await db.tasks.toArray()).map((t) => t.file ?? '');
 		const knownLists = await this.knownLists();
@@ -385,7 +439,7 @@ export class RecordRebuildService {
 	 * Called inside the synchronization's lock, so it takes none itself.
 	 */
 	async adoptFetchedLists(listIds: string[]): Promise<void> {
-		if (!db || !this.index.complete) return;
+		if (!db || !this.index.complete || this.standingDown()) return;
 		const known = await this.knownLists();
 		if (listIds.every((id) => !id || known.has(id))) return;
 		await this.follow(listIds);
@@ -415,7 +469,7 @@ export class RecordRebuildService {
 		if (db) {
 			const row = await db.files.get(path);
 			// the user chose this note's list here: nothing is held for it
-			await db.files.put({ ...row, path, defaultProjectId: listId || undefined, defaultFromProperty: !!listId, heldNewTasks: undefined });
+			await db.files.put({ ...row, path, defaultProjectId: listId || undefined, defaultFromProperty: !!listId, heldNewTasks: undefined, adoptedFromProperty: undefined });
 		}
 	}
 

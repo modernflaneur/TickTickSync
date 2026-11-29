@@ -41,12 +41,15 @@ export interface NoteFacts {
 const TASK_LINE = /^[\s>]*(?:[-*+]|\d+\.) +\[.\]/u;
 /** The id mark the plugin writes after a task: %%[ticktick_id:: <id>]%% */
 const ID_MARK = /\[ticktick_id::\s*([^\]\s]+)\s*\]/u;
-/** A fenced code block starts or ends, also inside a quote. */
-const FENCE = /^[ \t>]*(`{3,}|~{3,})/u;
+/** A fenced code block starts or ends, also inside a quote: the fence, then what follows it. */
+const FENCE = /^[ \t>]*(`{3,}|~{3,})(.*)$/u;
 /** A task line the plugin itself would send to TickTick (its own pattern, REGEX.TickTick_TAG). */
 const TAGGED_TASK = /^\s*- \[[x ]\] [\s\S]*#ticktick/iu;
 /** A plain task line the plugin's full-vault sync would tag. */
 const PLAIN_TASK = /^\s*- \[[x ]\] /iu;
+/** The plugin's own test for "has an id" (taskParser.hasTickTickId: REGEX.TickTick_ID, then the dataview form). */
+const HAS_ID = /\[ticktick_id::\s*[\d\S]+\]/u;
+const HAS_DV_ID = /ticktick_id(.*?)%/u;
 
 /** How many lines the note's properties (front matter) take at the top, 0 when it has none. */
 function frontMatterLines(lines: string[]): number {
@@ -59,26 +62,42 @@ function frontMatterLines(lines: string[]): number {
 
 /**
  * What a note's lines say about tasks: the ids on task lines, and how many
- * task lines are not in TickTick yet. Only task lines count (as the plugin
- * itself reads them); lines in the properties at the top and in fenced code
- * blocks (also quoted ones) are ignored.
+ * task lines are not in TickTick yet.
+ *  - ids: only task lines count (as the plugin itself reads them); lines in
+ *    the properties at the top and in fenced code blocks (also quoted ones)
+ *    are ignored.
+ *  - unsynced and untagged: counted the way the plugin's sync sends new tasks
+ *    (TaskModificationDetector.checkFileForNewTasks reads every raw line, code
+ *    blocks and properties included), so that a hold covers every line the
+ *    sync would send.
  */
 export function scanTaskLines(text: string): { ids: string[]; unsynced: number; untagged: number } {
 	const ids = new Set<string>();
 	let unsynced = 0;
 	let untagged = 0;
 	const lines = String(text ?? '').split(/\r?\n/u);
+	const front = frontMatterLines(lines);
 	let fence: string | null = null;
-	for (let i = frontMatterLines(lines); i < lines.length; i++) {
+	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i];
-		const mark = FENCE.exec(line)?.[1];
-		if (mark) {
+		// what the sync would send: every line, as the plugin reads them
+		if (!HAS_ID.test(line) && !HAS_DV_ID.test(line)) {
+			if (TAGGED_TASK.test(line)) unsynced++;
+			else if (PLAIN_TASK.test(line)) untagged++;
+		}
+		if (i < front) continue;
+		const fenceLine = FENCE.exec(line);
+		if (fenceLine) {
+			const [, mark, rest] = fenceLine;
 			if (fence === null) {
-				fence = mark;
-				continue;
-			}
-			// a fence closes only with the same character, at least as long
-			if (mark[0] === fence[0] && mark.length >= fence.length) {
+				// a backtick fence's info string can't hold a backtick (CommonMark)
+				if (!(mark[0] === '`' && rest.includes('`'))) {
+					fence = mark;
+					continue;
+				}
+			} else if (mark[0] === fence[0] && mark.length >= fence.length && rest.trim() === '') {
+				// a fence closes only with the same character, at least as long,
+				// and nothing but spaces after it
 				fence = null;
 				continue;
 			}
@@ -86,9 +105,6 @@ export function scanTaskLines(text: string): { ids: string[]; unsynced: number; 
 		if (fence !== null || !TASK_LINE.test(line)) continue;
 		const m = ID_MARK.exec(line);
 		if (m?.[1]) ids.add(m[1]);
-		else if (line.includes('ticktick_id')) continue;
-		else if (TAGGED_TASK.test(line)) unsynced++;
-		else if (PLAIN_TASK.test(line)) untagged++;
 	}
 	return { ids: [...ids], unsynced, untagged };
 }
@@ -219,6 +235,8 @@ export interface RecordTask {
 	file: string;
 	/** deleted in TickTick; the plugin removes its line itself */
 	deleted?: boolean;
+	/** the TickTick list the task is in */
+	list?: string;
 }
 
 /** One note entry as the record holds it. */
@@ -238,6 +256,14 @@ export interface RebuildInput {
 	exists: (path: string) => boolean;
 	/** the TickTick list ids this device knows (its list cache and the inbox) */
 	knownLists: Set<string>;
+	/**
+	 * The lists the sync counts as existing (VaultSyncCoordinator: the list
+	 * cache, the inbox, the default list and every list a note entry names).
+	 * The sync removes, without a question, the lines of a task whose list is
+	 * not among them from the note its record names; such a task's record is
+	 * never pointed at another note. Not given: no task is held back.
+	 */
+	liveLists?: Set<string>;
 	/** the plugin's full-vault sync is on (untagged task lines are sent too) */
 	fullVaultSync?: boolean;
 }
@@ -299,6 +325,8 @@ export interface RebuildPlan {
  *  - its id is in two or more notes: the record is kept, and a clash reported;
  *  - its id is in no note and its note is gone: the record says "in no note";
  *  - its id is in no note but its note exists: the record is kept.
+ * A task whose list is unknown here (see liveLists) is never pointed at a
+ * note: the sync would remove its line from that note without a question.
  * A task deleted in TickTick keeps its record (the plugin's own deletion
  * handling uses it to remove the line), unless its note is gone. When its note
  * is gone but its line is still in a note (the note was renamed while the
@@ -307,7 +335,7 @@ export interface RebuildPlan {
  * removed without a question, so that is left to the plugin's own "clean up
  * the database?" question (or, without the entry, the line simply stays).
  */
-export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists'>) {
+export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists' | 'liveLists'>) {
 	const repoint: TaskRepoint[] = [];
 	const clashes: Clash[] = [];
 	const left: string[] = [];
@@ -332,7 +360,11 @@ export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists'
 		if (holders.length === 1) {
 			const only = holders[0];
 			if (t.file === only) inStep++;
-			else repoint.push({ localId: t.localId, taskId: t.taskId, from: t.file ?? '', to: only });
+			else if (t.list && input.liveLists && input.liveLists.size > 0 && !input.liveLists.has(t.list)) {
+				// its list is unknown, so the sync would remove its line from the
+				// note the record names without asking: never point it at a note
+				left.push(`task ${t.taskId}: its list ${t.list} is not known here, so its record is left at ${t.file || 'no note'} (its line is in ${only})`);
+			} else repoint.push({ localId: t.localId, taskId: t.taskId, from: t.file ?? '', to: only });
 			continue;
 		}
 		if (holders.length > 1) {

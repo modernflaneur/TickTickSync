@@ -18,3 +18,19 @@ export function isNamedAfterList(path: string, listName: string | undefined): bo
 	const base = String(path ?? '').split('/').pop()?.replace(/\.md$/i, '') ?? '';
 	return base === listNoteName(listName);
 }
+
+/**
+ * True when the plugin may rename or move a list's note by itself: the note
+ * is a list's note only through its property and either became one here only
+ * by being adopted (adoptedFromProperty) or isn't named after the list, it is
+ * the user's note. Matching the list's name alone doesn't show that the
+ * plugin made the note.
+ */
+export function isUsersListNote(
+	record: { defaultFromProperty?: boolean; adoptedFromProperty?: boolean } | undefined,
+	path: string,
+	listName: string | undefined,
+): boolean {
+	if (!record?.defaultFromProperty) return false;
+	return !!record.adoptedFromProperty || !isNamedAfterList(path, listName);
+}

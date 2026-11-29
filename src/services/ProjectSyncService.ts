@@ -10,7 +10,7 @@ import { getAllProjects, getLocalProjectById, isProjectArchived } from '@/db/pro
 import { upsertFile, getAllFiles } from '@/db/files';
 import { newListNoteText } from '@/fork/recordRebuild';
 import { actionNotice } from '@/fork/actionNotice';
-import { isNamedAfterList } from '@/fork/listNotes';
+import { isUsersListNote } from '@/fork/listNotes';
 
 export class ProjectSyncService {
 	app: App;
@@ -242,10 +242,10 @@ export class ProjectSyncService {
 			log.debug(`Renaming project file from ${currentFilePath} to ${newFilePath}`);
 
 			// Brainforest fork: a note that is the list's note only through its
-			// own property, and isn't named after the list, is the user's note:
-			// it is renamed only when the user says so.
+			// own property, and was adopted here or isn't named after the list,
+			// is the user's note: it is renamed only when the user says so.
 			const currentRecord = files.find(f => f.path === currentFilePath);
-			if (currentFilePath !== newFilePath && currentRecord?.defaultFromProperty && !isNamedAfterList(currentFilePath, project.name)) {
+			if (currentFilePath !== newFilePath && isUsersListNote(currentRecord, currentFilePath, project.name)) {
 				this.askToRenameListNote(currentFilePath, newFilePath, project.name, ttProjectName);
 				return;
 			}

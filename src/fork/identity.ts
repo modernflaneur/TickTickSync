@@ -68,24 +68,44 @@ export interface SettingsFile {
  * The file is read again just before each write, because vault sync can bring
  * in the fork's settings from the other device at any moment: settings that
  * arrived never get overwritten (`lost` is then true).
+ *
+ * Obsidian has no compare-and-write for data.json, so a read and a write are
+ * always two steps. To keep vault sync out of that gap, the copy waits while
+ * Obsidian Sync is busy (`syncBusy`, up to `maxWaits` waits), and the read
+ * and the write run only once it is idle, with nothing in between but the
+ * read itself; if Sync became busy during the read, it reads again.
  */
 export class FirstLoadCopy {
 	private lastSaved: string | null = null;
 	lost = false;
 
-	constructor(private readonly file: SettingsFile) {}
+	constructor(
+		private readonly file: SettingsFile,
+		private readonly syncBusy: () => boolean = () => false,
+		private readonly wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+		private readonly maxWaits = 120,
+	) {}
 
 	/** Save, unless other settings are there now. True when saved. */
 	async save(data: Record<string, unknown>): Promise<boolean> {
 		if (this.lost) return false;
-		const onDisk = await this.file.load();
-		if (onDisk !== null && onDisk !== undefined && JSON.stringify(onDisk) !== this.lastSaved) {
-			this.lost = true;
-			return false;
+		let waits = 0;
+		for (;;) {
+			while (this.syncBusy() && waits < this.maxWaits) {
+				waits++;
+				await this.wait(500);
+			}
+			const onDisk = await this.file.load();
+			if (onDisk !== null && onDisk !== undefined && JSON.stringify(onDisk) !== this.lastSaved) {
+				this.lost = true;
+				return false;
+			}
+			// Sync started while the file was read: read again once it is idle
+			if (this.syncBusy() && waits < this.maxWaits) continue;
+			await this.file.save(data);
+			this.lastSaved = JSON.stringify(data);
+			return true;
 		}
-		await this.file.save(data);
-		this.lastSaved = JSON.stringify(data);
-		return true;
 	}
 }
 

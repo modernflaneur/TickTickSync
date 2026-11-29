@@ -72,6 +72,11 @@ export type LocalFile = {
 	// it held task lines not yet in TickTick. Those wait for the user (a
 	// Notice with a button) instead of being sent by the automatic sync.
 	heldNewTasks?: boolean;
+	// Brainforest fork: the note became a list's note on this device only
+	// through its property (the record didn't have it as that list's note).
+	// It is not the plugin's own list note, whatever its name, so it is never
+	// renamed or moved without the user's button.
+	adoptedFromProperty?: boolean;
 };
 
 export type LocalTag = {

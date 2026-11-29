@@ -24,7 +24,8 @@ describe('reading task lines (review finding 4)', () => {
 	it('ignores an example task in the properties at the top, also in a block scalar', () => {
 		const text = ['---', 'example: |', `  ${line(A)}`, `  ${newLine()}`, '---', line(B)].join('\n');
 		expect(taskIdsInText(text)).toEqual([B]);
-		expect(scanTaskLines(text).unsynced).toBe(0);
+		// the sync reads every raw line, so the hold counts this one (third review, finding 1)
+		expect(scanTaskLines(text).unsynced).toBe(1);
 	});
 
 	it('ignores tasks in a quoted code fence', () => {

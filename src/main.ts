@@ -178,6 +178,27 @@ export default class TickTickSync extends Plugin {
 		});
 	}
 
+	/**
+	 * Brainforest fork: true while Obsidian Sync is syncing right now (the same
+	 * test waitForObsidianSync uses). False when Sync is off or can't tell.
+	 */
+	private obsidianSyncBusy(): boolean {
+		try {
+			const app = this.app as unknown as {
+				internalPlugins?: { getPluginById(id: string): { enabled: boolean; instance?: unknown } | undefined };
+				sync?: { isSyncing?: () => boolean; syncing?: boolean };
+			};
+			const syncPlugin = app.internalPlugins?.getPluginById('sync');
+			if (!syncPlugin?.enabled) return false;
+			const syncService = app.sync ?? syncPlugin.instance as { isSyncing?: () => boolean; syncing?: boolean } | undefined;
+			if (!syncService) return false;
+			const fn = syncService.isSyncing;
+			return typeof fn === 'function' ? !!fn.call(syncService) : !!(fn ?? syncService.syncing ?? false);
+		} catch {
+			return false;
+		}
+	}
+
 	reloadInterval() {
 		if (this.syncIntervalId) {
 			window.clearInterval(this.syncIntervalId);
@@ -223,7 +244,7 @@ export default class TickTickSync extends Plugin {
 				// the fork's own settings arrive meanwhile.
 				const copy = await this.copyOriginalSettings();
 				if (copy) {
-					const guard = new FirstLoadCopy({ load: () => this.loadData(), save: (d) => this.saveData(d) });
+					const guard = new FirstLoadCopy({ load: () => this.loadData(), save: (d) => this.saveData(d) }, () => this.obsidianSyncBusy());
 					if (await guard.save(copy)) {
 						data = copy;
 						copiedFromOriginal = true;

@@ -15,7 +15,7 @@ import { NewFileMap } from '@/services/NewFileMap';
 import { FileLocationConflictModal, type FileLocationConflictAction } from '@/modals/FileLocationConflictModal';
 import log from '@/utils/logger';
 import type TickTickSync from '@/main';
-import { isNamedAfterList } from '@/fork/listNotes';
+import { isUsersListNote } from '@/fork/listNotes';
 
 export class FolderSyncService {
 	private app: App;
@@ -152,11 +152,12 @@ export class FolderSyncService {
 				return false;
 			}
 
-			// Brainforest fork: a list's note only through its own property, not
-			// named after the list, is the user's note: never moved by itself.
+			// Brainforest fork: a list's note only through its own property,
+			// adopted here or not named after the list, is the user's note:
+			// never moved by itself.
 			if (fileRecord.defaultFromProperty) {
 				const project = await db.projects.get(fileRecord.defaultProjectId);
-				if (!isNamedAfterList(filepath, project?.project?.name)) {
+				if (isUsersListNote(fileRecord, filepath, project?.project?.name)) {
 					return false;
 				}
 			}

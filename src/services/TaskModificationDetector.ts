@@ -99,6 +99,13 @@ export class TaskModificationDetector {
 
 		// Check if it's a new task (has #ticktick tag but no ID yet)
 		if (!this.plugin.taskParser.hasTickTickId(lineTxt) && this.plugin.taskParser.hasTickTickTag(lineTxt)) {
+			// Brainforest fork: a held note's new task lines wait for the user's
+			// go on every path that sends them, the editor's line check included.
+			if (await this.plugin.recordRebuild?.holdsNewTasks(fileMap.getFilePath())) {
+				log.debug(`Not sending a new task of ${fileMap.getFilePath()} yet: it waits for the user.`);
+				this.plugin.recordRebuild?.remindHeld(fileMap.getFilePath());
+				return;
+			}
 			try {
 				const { getPausedProjectIds } = await import('@/db/projects');
 				const paused = await getPausedProjectIds();
