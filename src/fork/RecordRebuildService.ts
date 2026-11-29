@@ -181,12 +181,12 @@ export class RecordRebuildService {
 			const tasks = (await db.tasks.toArray()).map((lt) => ({ localId: lt.localId, taskId: lt.taskId, file: lt.file ?? '', deleted: !!lt.deleted, list: lt.task?.projectId }));
 			const files = (await db.files.toArray()).map((f) => ({ path: f.path, defaultProjectId: f.defaultProjectId, defaultFromProperty: f.defaultFromProperty, heldNewTasks: f.heldNewTasks }));
 			const knownLists = await this.knownLists();
-			// the lists the sync counts as existing (VaultSyncCoordinator): a task
-			// of any other list has its lines removed there without a question
+			// the lists the sync counts as existing (VaultSyncCoordinator), apart
+			// from note entries, which the plan adds as they will be after it: a
+			// task of any other list has its lines removed without a question
 			const liveLists = new Set(knownLists);
 			const settingsDefault = getSettings().defaultProjectId;
 			if (settingsDefault) liveLists.add(settingsDefault);
-			for (const f of files) if (f.defaultProjectId) liveLists.add(f.defaultProjectId);
 			const gone = await this.goneNotes([...tasks.map((t) => t.file), ...files.map((f) => f.path)]);
 			const plan = planRecordRebuild({
 				tasks,

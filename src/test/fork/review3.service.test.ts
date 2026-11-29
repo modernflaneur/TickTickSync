@@ -192,6 +192,18 @@ describe('third review: RecordRebuildService and the sync paths', () => {
 			expect((await db.tasks.get('tt:' + A))?.file).toBe('Old name.md');
 		});
 
+		it("doesn't count a list whose only entry is a gone note (diff check of 03d22b0)", async () => {
+			const db = await freshDb();
+			const { app, service } = setup();
+			await db.projects.put(localProject('list-1', 'Garden'));
+			app.vault.files.set('L work.md', taskLine(A));
+			await db.files.put(localFile('L.md', 'list-L'));
+			await db.tasks.put(localTask(A, 'L.md', { task: { id: A, projectId: 'list-L', title: 'Made-up' } as never }));
+			await service.run();
+			expect((await db.tasks.get('tt:' + A))?.file).toBe('L.md');
+			expect(await db.files.get('L.md')).toBeUndefined();
+		});
+
 		it('still repoints a task of a list the sync knows through a note entry', async () => {
 			const db = await freshDb();
 			const { app, service } = setup();

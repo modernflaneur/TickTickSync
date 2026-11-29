@@ -4,7 +4,7 @@
  * talks to TickTick.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { LIST_PROPERTY, planDefaults, planTasks, readNote, scanTaskLines, taskIdsInText, VaultTaskIndex } from '@/fork/recordRebuild';
+import { LIST_PROPERTY, planDefaults, planRecordRebuild, planTasks, readNote, scanTaskLines, taskIdsInText, VaultTaskIndex } from '@/fork/recordRebuild';
 import { FirstLoadCopy } from '@/fork/identity';
 import { isUsersListNote } from '@/fork/listNotes';
 
@@ -72,6 +72,49 @@ describe('finding 3: a task of an unknown list is never pointed at a note', () =
 	it('holds nothing back when the sync knows no list at all (it then removes nothing either)', () => {
 		const tasks = [{ localId: 'l1', taskId: A, file: 'Old name.md', list: 'list-gone' }];
 		expect(planTasks({ tasks, index, exists, liveLists: new Set() }).repoint).toHaveLength(1);
+	});
+});
+
+describe('finding 3, diff check: live lists are those the sync sees after the plan', () => {
+	it("doesn't count a list whose only entry is a gone note the plan drops", () => {
+		// list L is not in the list cache; its only entry is L.md, which is gone;
+		// the note was renamed to "L work.md", which has no property
+		const plan = planRecordRebuild({
+			tasks: [{ localId: 'l1', taskId: A, file: 'L.md', list: 'list-L' }],
+			files: [{ path: 'L.md', defaultProjectId: 'list-L' }],
+			index: indexOf({ 'L work.md': line(A) }),
+			exists: (p) => p !== 'L.md',
+			knownLists: new Set(['list-1']),
+			liveLists: new Set(['list-1']),
+		});
+		expect(plan.repoint).toEqual([]);
+		expect(plan.dropFiles).toEqual(['L.md']);
+		expect(plan.left.join('\n')).toContain('list-L');
+	});
+
+	it("doesn't count a list whose entry the plan stops being a default note", () => {
+		const plan = planRecordRebuild({
+			tasks: [{ localId: 'l1', taskId: A, file: 'Gone.md', list: 'list-L' }],
+			files: [{ path: 'Home.md', defaultProjectId: 'list-L', defaultFromProperty: true }],
+			index: indexOf({ 'Home.md': '', 'Moved.md': line(A) }),
+			exists: (p) => p !== 'Gone.md',
+			knownLists: new Set(['list-1']),
+			liveLists: new Set(['list-1']),
+		});
+		expect(plan.defaults).toEqual([{ path: 'Home.md', list: undefined, fromProperty: false, was: 'list-L' }]);
+		expect(plan.repoint).toEqual([]);
+	});
+
+	it('counts a list whose entry survives the plan', () => {
+		const plan = planRecordRebuild({
+			tasks: [{ localId: 'l1', taskId: A, file: 'L.md', list: 'list-L' }],
+			files: [{ path: 'L.md', defaultProjectId: 'list-L' }, { path: 'L home.md', defaultProjectId: 'list-L' }],
+			index: indexOf({ 'L work.md': line(A), 'L home.md': '' }),
+			exists: (p) => p !== 'L.md',
+			knownLists: new Set(['list-1']),
+			liveLists: new Set(['list-1']),
+		});
+		expect(plan.repoint).toEqual([{ localId: 'l1', taskId: A, from: 'L.md', to: 'L work.md' }]);
 	});
 });
 

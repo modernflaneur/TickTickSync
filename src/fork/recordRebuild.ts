@@ -257,11 +257,14 @@ export interface RebuildInput {
 	/** the TickTick list ids this device knows (its list cache and the inbox) */
 	knownLists: Set<string>;
 	/**
-	 * The lists the sync counts as existing (VaultSyncCoordinator: the list
-	 * cache, the inbox, the default list and every list a note entry names).
-	 * The sync removes, without a question, the lines of a task whose list is
-	 * not among them from the note its record names; such a task's record is
-	 * never pointed at another note. Not given: no task is held back.
+	 * The lists the sync counts as existing, apart from note entries
+	 * (VaultSyncCoordinator: the list cache, the inbox and the default list).
+	 * planRecordRebuild adds every list a note entry still names after the
+	 * plan (entries of gone notes dropped, default changes applied), as the
+	 * sync will see them. The sync removes, without a question, the lines of a
+	 * task whose list is not among them from the note its record names; such a
+	 * task's record is never pointed at another note. Not given: no task is
+	 * held back.
 	 */
 	liveLists?: Set<string>;
 	/** the plugin's full-vault sync is on (untagged task lines are sent too) */
@@ -477,25 +480,57 @@ export function planDefaults(input: Pick<RebuildInput, 'files' | 'index' | 'exis
  * (planDefaults), and each note entry whose note no longer exists is removed.
  */
 export function planRecordRebuild(input: RebuildInput): RebuildPlan {
-	const tasks = planTasks(input);
-	// a kept entry of a list's note would make the plugin re-create the note,
-	// so only a plain note's entry is kept; the task's record is kept either way
-	const kept = new Set(input.files.filter((f) => tasks.keepFiles.has(f.path) && !f.defaultProjectId).map((f) => f.path));
-	const dropFiles = input.files.filter((f) => f.path && !input.exists(f.path) && !kept.has(f.path)).map((f) => f.path).sort();
-	const moved = new Map(tasks.repoint.map((r) => [r.localId, r.to]));
-	const lists = planDefaults({
-		...input,
-		taskFiles: input.tasks.map((t) => (moved.has(t.localId) ? (moved.get(t.localId) as string) : t.file)),
-		dropFiles: new Set(dropFiles),
-	});
+	const listOf = new Map(input.tasks.map((t) => [t.localId, t.list]));
+	// repoints held back because the task's list would not exist for the sync
+	const holdBack = new Set<string>();
+	const heldLeft: string[] = [];
+	const build = () => {
+		const tasks = planTasks({ ...input, liveLists: undefined });
+		const repoint = tasks.repoint.filter((r) => !holdBack.has(r.localId));
+		// a kept entry of a list's note would make the plugin re-create the note,
+		// so only a plain note's entry is kept; the task's record is kept either way
+		const kept = new Set(input.files.filter((f) => tasks.keepFiles.has(f.path) && !f.defaultProjectId).map((f) => f.path));
+		const dropFiles = input.files.filter((f) => f.path && !input.exists(f.path) && !kept.has(f.path)).map((f) => f.path).sort();
+		const moved = new Map(repoint.map((r) => [r.localId, r.to]));
+		const lists = planDefaults({
+			...input,
+			taskFiles: input.tasks.map((t) => (moved.has(t.localId) ? (moved.get(t.localId) as string) : t.file)),
+			dropFiles: new Set(dropFiles),
+		});
+		return { tasks, repoint, kept, dropFiles, lists };
+	};
+	let r = build();
+	// The lists the sync will count as existing once this plan is applied:
+	// the base set, and each list a surviving entry names after the plan.
+	// Holding a repoint back can only keep more entries default, so this
+	// settles in a few passes.
+	for (let pass = 0; input.liveLists && pass < 10; pass++) {
+		const live = new Set(input.liveLists);
+		const dropped = new Set(r.dropFiles);
+		const changed = new Map(r.lists.defaults.map((d) => [d.path, d.list]));
+		for (const f of input.files) {
+			if (dropped.has(f.path)) continue;
+			const list = changed.has(f.path) ? changed.get(f.path) : f.defaultProjectId;
+			if (list) live.add(list);
+		}
+		for (const d of r.lists.defaults) if (d.list) live.add(d.list);
+		if (live.size === 0) break; // the sync then treats no list as gone
+		const more = r.repoint.filter((x) => x.to && listOf.get(x.localId) && !live.has(listOf.get(x.localId) as string));
+		if (more.length === 0) break;
+		for (const x of more) {
+			holdBack.add(x.localId);
+			heldLeft.push(`task ${x.taskId}: its list ${listOf.get(x.localId)} would not be known to the sync, so its record is left at ${x.from || 'no note'} (its line is in ${x.to})`);
+		}
+		r = build();
+	}
 	return {
-		repoint: tasks.repoint,
-		keepFiles: [...kept].sort(),
-		dropFiles,
-		defaults: lists.defaults,
-		clashes: [...tasks.clashes, ...lists.clashes],
-		left: [...tasks.left, ...lists.left],
-		counts: { tasks: input.tasks.length, inStep: tasks.inStep, lists: lists.lists, listsInStep: lists.listsInStep },
+		repoint: r.repoint,
+		keepFiles: [...r.kept].sort(),
+		dropFiles: r.dropFiles,
+		defaults: r.lists.defaults,
+		clashes: [...r.tasks.clashes, ...r.lists.clashes],
+		left: [...r.tasks.left, ...heldLeft, ...r.lists.left],
+		counts: { tasks: input.tasks.length, inStep: r.tasks.inStep, lists: r.lists.lists, listsInStep: r.lists.listsInStep },
 	};
 }
 
