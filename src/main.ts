@@ -684,6 +684,35 @@ export default class TickTickSync extends Plugin {
 				new SetDefaultProjectForFileModal(this.app, this, filepath);
 			}
 		});
+		// Brainforest fork: keep each list's default note in the note's own
+		// property, so every device agrees. Writes the property from this
+		// device's record, after asking.
+		this.addCommand({
+			id: 'tts-write-list-properties',
+			name: 'Write list properties from this device\'s default notes',
+			callback: async () => {
+				if (!this.recordRebuild.index.complete) {
+					new Notice('TickTickSync has not read the notes yet. Try again after the first sync.');
+					return;
+				}
+				const { write, skipped } = await this.recordRebuild.listPropertiesToWrite();
+				if (write.length === 0) {
+					new Notice(`Nothing to write.${skipped.length ? ` ${skipped.length} list(s) skipped; see the developer console.` : ''}`);
+					for (const line of skipped) log.warn(`Write list properties: skipped ${line}`);
+					return;
+				}
+				const { ConfirmModal } = await import('@/fork/ConfirmModal');
+				const lines = [
+					`This adds the property "tickticksync-project" to ${write.length} note(s), so every device knows which list each note belongs to. Nothing else in the notes changes, and nothing is sent to TickTick.`,
+					...write.slice(0, 20).map((w) => `• ${w.path}`),
+					...(write.length > 20 ? [`… and ${write.length - 20} more.`] : []),
+					...(skipped.length ? [`${skipped.length} list(s) have more than one default note on this device and are skipped; see the developer console.`] : []),
+				];
+				if (!(await new ConfirmModal(this.app, 'Write list properties', lines, 'Write properties').ask())) return;
+				const n = await this.recordRebuild.writeListPropertiesFromRecord();
+				new Notice(`List property written to ${n} note(s).`);
+			}
+		});
 		this.addCommand({
 			id: 'tts-sync',
 			name: 'Synchronize',

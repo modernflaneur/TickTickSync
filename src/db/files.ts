@@ -32,3 +32,13 @@ export async function updateFilePath(oldPath: string, newPath: string) {
 		});
 	}
 }
+
+/**
+ * Brainforest fork: the note a list's tasks go to. When a list has more than
+ * one default note on this device, the one whose own property names the list
+ * wins; otherwise the first, as before.
+ */
+export function pickDefaultFile(files: LocalFile[], projectId: string): LocalFile | undefined {
+	const matching = files.filter(f => f.defaultProjectId === projectId);
+	return matching.find(f => f.defaultFromProperty) ?? matching[0];
+}

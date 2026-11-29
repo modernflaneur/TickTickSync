@@ -7,17 +7,30 @@
  * second note. The vault already holds the shared truth: each task line carries
  * its id as `%%[ticktick_id:: …]%%`.
  *
- * This file is pure (no Obsidian, no database): it reads ids out of note text,
- * keeps an index of which note holds which id, and plans the changes that bring
- * one device's record in line with the vault. The plan never edits a note; it
- * only changes the record. Where the vault is unclear (one id in two notes), it
- * keeps the existing record and reports a clash.
+ * The same holds for a list's default note (`files.defaultProjectId`): it is
+ * kept in the note's own `tickticksync-project` property, which vault sync
+ * carries, and this device's database follows the property.
+ *
+ * This file is pure (no Obsidian, no database): it reads ids and the property
+ * out of note text, keeps an index of which note holds which id, and plans the
+ * changes that bring one device's record in line with the vault. The plan never
+ * edits a note; it only changes the record. Where the vault is unclear (one id
+ * in two notes, one list named by two notes), it keeps the existing record and
+ * reports a clash.
  */
+import YAML from 'yaml';
+
+/** The note property that names the list a note is the default note of (its TickTick list id). */
+export const LIST_PROPERTY = 'tickticksync-project';
 
 /** What one note tells the record. */
 export interface NoteFacts {
 	/** ids of the tasks whose lines are in the note, each once */
 	ids: string[];
+	/** the list id its `tickticksync-project` property names */
+	list?: string;
+	/** why the property couldn't be used, when it is there but unusable */
+	listProblem?: string;
 }
 
 /** A markdown task line: optional indentation or quote, a list marker, a checkbox. */
@@ -46,9 +59,47 @@ export function taskIdsInText(text: string): string[] {
 	return [...ids];
 }
 
+/**
+ * The note's properties (YAML front matter), {} when it has none, or null when
+ * they are there but can't be read.
+ */
+export function propertiesOf(text: string): Record<string, unknown> | null {
+	const t = String(text ?? '').replace(/^\uFEFF/u, '');
+	if (!/^---\r?\n/u.test(t)) return {};
+	const end = /\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u.exec(t.slice(3));
+	if (!end) return {};
+	try {
+		const parsed: unknown = YAML.parse(t.slice(3, 3 + end.index));
+		if (parsed === null || parsed === undefined) return {};
+		if (typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+		return parsed as Record<string, unknown>;
+	} catch {
+		return null;
+	}
+}
+
+/** The list a note's property names, or why it can't be used. */
+export function listOf(properties: Record<string, unknown> | null): { list?: string; listProblem?: string } {
+	if (properties === null) return { listProblem: 'its properties could not be read' };
+	const raw = properties[LIST_PROPERTY];
+	const values = (Array.isArray(raw) ? raw : [raw])
+		.filter((v) => v !== null && v !== undefined && String(v).trim() !== '')
+		.map((v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : null));
+	if (values.length === 0) return {};
+	if (values.some((v) => v === null)) return { listProblem: `its ${LIST_PROPERTY} property is not a list id` };
+	const distinct = [...new Set(values as string[])];
+	if (distinct.length > 1) return { listProblem: `its ${LIST_PROPERTY} property names ${distinct.length} lists; a note can be the default note of one only` };
+	return { list: distinct[0] };
+}
+
 /** What a note's text tells the record. */
 export function readNote(text: string): NoteFacts {
-	return { ids: taskIdsInText(text) };
+	return { ids: taskIdsInText(text), ...listOf(propertiesOf(text)) };
+}
+
+/** True when two readings of a note differ in what they say about its list. */
+export function listChanged(a: NoteFacts | undefined, b: NoteFacts | undefined): boolean {
+	return (a?.list ?? '') !== (b?.list ?? '') || (a?.listProblem ?? '') !== (b?.listProblem ?? '');
 }
 
 /** Which note holds which task id, kept up to date as notes change. */
@@ -124,6 +175,7 @@ export interface RecordTask {
 export interface RecordFile {
 	path: string;
 	defaultProjectId?: string;
+	defaultFromProperty?: boolean;
 }
 
 export interface RebuildInput {
@@ -132,6 +184,8 @@ export interface RebuildInput {
 	index: VaultTaskIndex;
 	/** true when a note exists in the vault */
 	exists: (path: string) => boolean;
+	/** the TickTick list ids this device knows (its list cache and the inbox) */
+	knownLists: Set<string>;
 }
 
 /** A task the record will point at another note. */
@@ -142,12 +196,23 @@ export interface TaskRepoint {
 	to: string;
 }
 
+/** A note entry whose default list changes: `list` undefined means "no longer a default note". */
+export interface DefaultChange {
+	path: string;
+	list?: string;
+	/** true when the list comes from the note's own property */
+	fromProperty: boolean;
+	/** what the entry said before, if anything */
+	was?: string;
+}
+
 /** Something the vault doesn't make clear, so the record is left as it is. */
 export interface Clash {
-	kind: 'task';
-	/** the task id */
+	/** a task id in two or more notes, or a list named by two or more notes' property */
+	kind: 'task' | 'list';
+	/** the task id or list id */
 	id: string;
-	/** the notes that hold it */
+	/** the notes involved */
 	paths: string[];
 	/** what the record keeps */
 	kept: string;
@@ -158,23 +223,22 @@ export interface RebuildPlan {
 	repoint: TaskRepoint[];
 	/** note entries to remove, because the note no longer exists */
 	dropFiles: string[];
+	/** default notes set or cleared to follow the notes' property */
+	defaults: DefaultChange[];
 	clashes: Clash[];
 	/** what was left alone, for the log */
 	left: string[];
-	counts: { tasks: number; inStep: number };
+	counts: { tasks: number; inStep: number; lists: number; listsInStep: number };
 }
 
 /**
- * The changes that bring this device's record in line with the vault.
- *
- * For each task in the record:
+ * Where each task goes in the record.
  *  - its id is in exactly one note: the record points at that note;
  *  - its id is in two or more notes: the record is kept, and a clash reported;
  *  - its id is in no note and its note is gone: the record says "in no note";
  *  - its id is in no note but its note exists: the record is kept.
- * Each note entry whose note no longer exists is removed.
  */
-export function planRecordRebuild(input: RebuildInput): RebuildPlan {
+export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists'>) {
 	const repoint: TaskRepoint[] = [];
 	const clashes: Clash[] = [];
 	const left: string[] = [];
@@ -198,10 +262,115 @@ export function planRecordRebuild(input: RebuildInput): RebuildPlan {
 		else if (!input.exists(t.file)) repoint.push({ localId: t.localId, taskId: t.taskId, from: t.file, to: '' });
 		else left.push(`task ${t.taskId}: the record says ${t.file}, but no note holds it`);
 	}
+	return { repoint, clashes, left, inStep };
+}
 
+/**
+ * Each list's default note, from the notes' `tickticksync-project` property.
+ *  - one note names a list: that note is its default note on this device; the
+ *    list's other default notes on this device stop being default notes when
+ *    no task is recorded in them (otherwise they stay, and the named note is
+ *    preferred);
+ *  - two or more notes name one list: nothing changes for that list, and a
+ *    clash is reported;
+ *  - a note whose property was removed stops being a default note, when its
+ *    list came from the property;
+ *  - a note whose property is unusable, or names a list this device doesn't
+ *    know, is left as it is.
+ * Notes without the property keep what this device's record says.
+ */
+export function planDefaults(input: Pick<RebuildInput, 'files' | 'index' | 'exists' | 'knownLists'> & {
+	/** the note each task is recorded in, after the task plan */
+	taskFiles: string[];
+	/** entries that are being removed */
+	dropFiles?: Set<string>;
+}) {
+	const defaults: DefaultChange[] = [];
+	const clashes: Clash[] = [];
+	const left: string[] = [];
+	const dropped = input.dropFiles ?? new Set<string>();
+	const rows = input.files.filter((f) => !dropped.has(f.path));
+	const rowOf = new Map(rows.map((f) => [f.path, f]));
+	const tasksIn = new Map<string, number>();
+	for (const file of input.taskFiles) if (file) tasksIn.set(file, (tasksIn.get(file) ?? 0) + 1);
+
+	// which notes name which list
+	const claims = new Map<string, string[]>();
+	for (const path of input.index.paths()) {
+		const facts = input.index.facts(path);
+		if (!facts || !input.exists(path)) continue;
+		if (facts.listProblem) {
+			left.push(`${path}: ${facts.listProblem}`);
+			continue;
+		}
+		if (!facts.list) continue;
+		if (!input.knownLists.has(facts.list)) {
+			left.push(`${path}: its ${LIST_PROPERTY} property names a list this device doesn't know (${facts.list})`);
+			continue;
+		}
+		claims.set(facts.list, [...(claims.get(facts.list) ?? []), path]);
+	}
+
+	let listsInStep = 0;
+	for (const [list, paths] of [...claims].sort((a, b) => a[0].localeCompare(b[0]))) {
+		if (paths.length > 1) {
+			const kept = rows.filter((f) => f.defaultProjectId === list).map((f) => f.path).sort().join(', ');
+			clashes.push({ kind: 'list', id: list, paths: paths.sort(), kept });
+			continue;
+		}
+		const home = paths[0];
+		const row = rowOf.get(home);
+		let fine = true;
+		if (!row || row.defaultProjectId !== list || !row.defaultFromProperty) {
+			defaults.push({ path: home, list, fromProperty: true, was: row?.defaultProjectId });
+			// already this list's default: only the marker changes, which isn't a real change
+			if (row?.defaultProjectId !== list) fine = false;
+		}
+		for (const other of rows) {
+			if (other.path === home || other.defaultProjectId !== list) continue;
+			if ((tasksIn.get(other.path) ?? 0) > 0) {
+				left.push(`${other.path}: also a default note of list ${list} on this device and still holds tasks; ${home} is preferred`);
+				continue;
+			}
+			defaults.push({ path: other.path, list: undefined, fromProperty: false, was: list });
+			fine = false;
+		}
+		if (fine) listsInStep++;
+	}
+
+	// a note's property was removed: it is no longer a default note
+	for (const row of rows) {
+		if (!row.defaultFromProperty || !row.defaultProjectId || !input.exists(row.path)) continue;
+		const facts = input.index.facts(row.path);
+		if (!facts || facts.list || facts.listProblem) continue;
+		defaults.push({ path: row.path, list: undefined, fromProperty: false, was: row.defaultProjectId });
+	}
+
+	return { defaults, clashes, left, lists: claims.size, listsInStep };
+}
+
+/**
+ * The changes that bring this device's record in line with the vault: where
+ * each task is (planTasks), which note is each list's default note
+ * (planDefaults), and each note entry whose note no longer exists is removed.
+ */
+export function planRecordRebuild(input: RebuildInput): RebuildPlan {
+	const tasks = planTasks(input);
 	const dropFiles = input.files.filter((f) => f.path && !input.exists(f.path)).map((f) => f.path).sort();
-
-	return { repoint, dropFiles, clashes, left, counts: { tasks: input.tasks.length, inStep } };
+	const moved = new Map(tasks.repoint.map((r) => [r.localId, r.to]));
+	const lists = planDefaults({
+		...input,
+		taskFiles: input.tasks.map((t) => (moved.has(t.localId) ? (moved.get(t.localId) as string) : t.file)),
+		dropFiles: new Set(dropFiles),
+	});
+	return {
+		repoint: tasks.repoint,
+		dropFiles,
+		defaults: lists.defaults,
+		clashes: [...tasks.clashes, ...lists.clashes],
+		left: [...tasks.left, ...lists.left],
+		counts: { tasks: input.tasks.length, inStep: tasks.inStep, lists: lists.lists, listsInStep: lists.listsInStep },
+	};
 }
 
 /** The plan in one line, for the log. */
@@ -211,8 +380,19 @@ export function planSummary(plan: RebuildPlan): string {
 	const cleared = plan.repoint.length - found;
 	if (found) parts.push(`${found} pointed at the note that holds them`);
 	if (cleared) parts.push(`${cleared} whose note is gone now in no note`);
+	if (plan.counts.lists) parts.push(`${plan.counts.listsInStep} of ${plan.counts.lists} lists named by a note already in step`);
+	const set = plan.defaults.filter((d) => d.list && d.was !== d.list).length;
+	const unset = plan.defaults.filter((d) => !d.list).length;
+	if (set) parts.push(`${set} default notes set from their property`);
+	if (unset) parts.push(`${unset} notes no longer default notes`);
 	if (plan.dropFiles.length) parts.push(`${plan.dropFiles.length} entries of notes that are gone removed`);
 	if (plan.clashes.length) parts.push(`${plan.clashes.length} clashes left as they were`);
 	if (plan.left.length) parts.push(`${plan.left.length} other entries left alone`);
 	return parts.join('; ') + '.';
+}
+
+/** The `tickticksync-project` property block for a new list note. */
+export function newListNoteText(listId: string | undefined, body: string): string {
+	if (!listId) return body;
+	return `---\n${LIST_PROPERTY}: ${JSON.stringify(listId)}\n---\n${body}`;
 }

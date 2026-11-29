@@ -12,6 +12,7 @@ import { getSettings } from '@/settings';
 import { TaskDeletionModal } from '@/modals/TaskDeletionModal';
 import { FolderSyncService } from '@/services/FolderSyncService';
 import log from '@/utils/logger';
+import { newListNoteText } from '@/fork/recordRebuild';
 
 export class VaultSyncCoordinator {
 	private app: App;
@@ -470,7 +471,7 @@ export class VaultSyncCoordinator {
 				}
 
 				const whoAdded = `${this.plugin.manifest.name} -- ${this.plugin.manifest.version}`;
-				await this.app.vault.create(normalizedPath, `== Added by ${whoAdded} == `);
+				await this.app.vault.create(normalizedPath, newListNoteText(fileRecord.defaultProjectId, `== Added by ${whoAdded} == `));
 			} catch (error) {
 				if ((error as Error).message?.includes('File already exists')) {
 					log.debug(`File already exists: ${fileRecord.path}`);

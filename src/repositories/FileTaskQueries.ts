@@ -7,7 +7,7 @@
  */
 
 import { db } from "@/db/dexie";
-import { getAllFiles, getFile } from "@/db/files";
+import { getAllFiles, getFile, pickDefaultFile } from "@/db/files";
 import type { LocalTask } from "@/db/schema";
 import log from "@/utils/logger";
 import { getSettings } from '@/settings';
@@ -195,7 +195,7 @@ export class FileTaskQueries {
 	async getFilepathForProject(projectId: string): Promise<string | undefined> {
 		try {
 			const files = await getAllFiles();
-			const file = files.find(f => f.defaultProjectId === projectId);
+			const file = pickDefaultFile(files, projectId);
 			return file?.path;
 		} catch (error) {
 			log.error(`Error getting filepath for project ${projectId}:`, error);

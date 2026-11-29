@@ -64,6 +64,10 @@ export type LocalFile = {
 	path: string;
 	defaultProjectId?: string;
 	managedByPlugin?: boolean; // true = plugin manages location, false/undefined = user manages
+	// Brainforest fork: the default list came from the note's own
+	// `tickticksync-project` property (which vault sync carries), not only
+	// from this device's database.
+	defaultFromProperty?: boolean;
 };
 
 export type LocalTag = {

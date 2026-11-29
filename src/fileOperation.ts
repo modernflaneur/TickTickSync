@@ -8,6 +8,7 @@ import type { DeletionItem } from './modals/TaskDeletionModal';
 import { TaskDeletionModal } from './modals/TaskDeletionModal';
 import { getProjectById } from '@/db/projects';
 import { db } from '@/db/dexie';
+import { newListNoteText } from '@/fork/recordRebuild';
 
 export class FileOperation {
 	app: App;
@@ -224,7 +225,7 @@ export class FileOperation {
 			const whoAdded = `${this.plugin.manifest.name} -- ${this.plugin.manifest.version}`;
 			try {
 				//TODO: Do the thing with saving the project id to the DB here.
-				file = await this.app.vault.create(taskFile, `== Added by ${whoAdded} == `);
+				file = await this.app.vault.create(taskFile, newListNoteText(projectId, `== Added by ${whoAdded} == `));
 				if (projectId) {
 					// Associate this file with the project in DB (used for folder management decisions)
 					await this.plugin.fileMetadataService.updateFileMetadata(taskFile, { defaultProjectId: projectId, TickTickTasks: [], TickTickCount: 0 });

@@ -49,6 +49,9 @@ export class SetDefaultProjectForFileModal extends Modal {
 					.addOptions(myProjectsOptions)
 					.onChange(async (value) => {
 						await this.plugin.fileMetadataService?.updateFileMetadata(this.filepath, { defaultProjectId: value, TickTickTasks: [], TickTickCount: 0 });
+						// Brainforest fork: keep the choice in the note's own property,
+						// so vault sync carries it to every device.
+						await this.plugin.recordRebuild?.writeListProperty(this.filepath, value || undefined);
 						await this.plugin.setStatusBarText();
 						this.close();
 					})

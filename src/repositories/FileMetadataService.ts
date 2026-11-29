@@ -4,7 +4,7 @@
  */
 
 import { db } from "@/db/dexie";
-import { getAllFiles, getFile, upsertFile, deleteFile } from "@/db/files";
+import { getAllFiles, getFile, upsertFile, deleteFile, pickDefaultFile } from "@/db/files";
 import type { ITask } from "@/api/types/Task";
 import log from "@/utils/logger";
 
@@ -126,7 +126,7 @@ export class FileMetadataService {
 	async getFilepathForProjectId(projectId: string): Promise<string | undefined> {
 		try {
 			const files = await getAllFiles();
-			const file = files.find(f => f.defaultProjectId === projectId);
+			const file = pickDefaultFile(files, projectId);
 			return file?.path;
 		} catch (error) {
 			log.error(`Error getting filepath for project ${projectId}:`, error);

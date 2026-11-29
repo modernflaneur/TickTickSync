@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { planRecordRebuild, planSummary, readNote, taskIdsInText, VaultTaskIndex } from '@/fork/recordRebuild';
+import { LIST_PROPERTY, listOf, newListNoteText, planDefaults, planRecordRebuild, planSummary, propertiesOf, readNote, taskIdsInText, VaultTaskIndex } from '@/fork/recordRebuild';
+import { pickDefaultFile } from '@/db/files';
 
 // Made-up ids and notes only.
 const A = 'aaaaaaaaaaaaaaaaaaaaaaa1';
@@ -85,6 +86,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'tt:' + A, taskId: A, file: 'Tasks/List.md' }],
 			files: [],
 			index,
+			knownLists: new Set(),
 			exists: exists(['Project.md', 'Tasks/List.md']),
 		});
 		expect(plan.repoint).toEqual([{ localId: 'tt:' + A, taskId: A, from: 'Tasks/List.md', to: 'Project.md' }]);
@@ -96,6 +98,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'l1', taskId: A, file: '' }],
 			files: [],
 			index: indexOf({ 'Project.md': line(A) }),
+			knownLists: new Set(),
 			exists: exists(['Project.md']),
 		});
 		expect(plan.repoint).toEqual([{ localId: 'l1', taskId: A, from: '', to: 'Project.md' }]);
@@ -106,10 +109,11 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'l1', taskId: A, file: 'Project.md' }],
 			files: [],
 			index: indexOf({ 'Project.md': line(A) }),
+			knownLists: new Set(),
 			exists: exists(['Project.md']),
 		});
 		expect(plan.repoint).toEqual([]);
-		expect(plan.counts).toEqual({ tasks: 1, inStep: 1 });
+		expect(plan.counts).toEqual({ tasks: 1, inStep: 1, lists: 0, listsInStep: 0 });
 	});
 
 	it('does not guess when one id is in two notes: keeps the record and reports a clash', () => {
@@ -117,6 +121,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'l1', taskId: A, file: 'Two.md' }],
 			files: [],
 			index: indexOf({ 'One.md': line(A), 'Two.md': line(A) }),
+			knownLists: new Set(),
 			exists: exists(['One.md', 'Two.md']),
 		});
 		expect(plan.repoint).toEqual([]);
@@ -128,6 +133,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'l1', taskId: A, file: 'Elsewhere.md' }],
 			files: [],
 			index: indexOf({ 'One.md': line(A), 'Two.md': line(A), 'Elsewhere.md': '' }),
+			knownLists: new Set(),
 			exists: exists(['One.md', 'Two.md', 'Elsewhere.md']),
 		});
 		expect(plan.repoint).toEqual([]);
@@ -139,6 +145,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'l1', taskId: A, file: 'Project.md' }],
 			files: [],
 			index: indexOf({ 'Project.md': 'text only' }),
+			knownLists: new Set(),
 			exists: exists(['Project.md']),
 		});
 		expect(plan.repoint).toEqual([]);
@@ -155,6 +162,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			],
 			files: [],
 			index,
+			knownLists: new Set(),
 			exists: exists(['P.md', 'Q.md', 'R.md']),
 		});
 		expect(plan.repoint.map((r) => r.taskId)).toEqual([C]);
@@ -167,6 +175,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'l1', taskId: A, file: 'Deleted.md' }],
 			files: [],
 			index: indexOf({ 'Other.md': 'nothing' }),
+			knownLists: new Set(),
 			exists: exists(['Other.md']),
 		});
 		expect(plan.repoint).toEqual([{ localId: 'l1', taskId: A, from: 'Deleted.md', to: '' }]);
@@ -178,6 +187,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'l1', taskId: A, file: 'Old name.md' }],
 			files: [{ path: 'Old name.md' }],
 			index: indexOf({ 'New name.md': line(A) }),
+			knownLists: new Set(),
 			exists: exists(['New name.md']),
 		});
 		expect(plan.repoint).toEqual([{ localId: 'l1', taskId: A, from: 'Old name.md', to: 'New name.md' }]);
@@ -189,6 +199,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 			tasks: [{ localId: 'l1', taskId: A, file: 'Gone.md' }],
 			files: [],
 			index: indexOf({ 'One.md': line(A), 'Two.md': line(A) }),
+			knownLists: new Set(),
 			exists: exists(['One.md', 'Two.md']),
 		});
 		expect(plan.repoint).toEqual([]);
@@ -203,6 +214,7 @@ describe('planRecordRebuild: entries of notes that are gone', () => {
 			files: [{ path: 'Here.md', defaultProjectId: 'list-1' }, { path: 'Gone list.md', defaultProjectId: 'list-2' }, { path: 'Gone plain.md' }],
 			index: indexOf({ 'Here.md': '' }),
 			exists: (p) => p === 'Here.md',
+			knownLists: new Set(),
 		});
 		expect(plan.dropFiles).toEqual(['Gone list.md', 'Gone plain.md']);
 		expect(planSummary(plan)).toContain('2 entries of notes that are gone removed');
@@ -214,7 +226,122 @@ describe('planRecordRebuild: entries of notes that are gone', () => {
 			files: [{ path: 'A.md' }, { path: 'B.md', defaultProjectId: 'x' }],
 			index: indexOf({ 'A.md': '', 'B.md': '' }),
 			exists: () => true,
+			knownLists: new Set(),
 		});
 		expect(plan.dropFiles).toEqual([]);
+	});
+});
+
+const note = (list: unknown, body = '') => `---\ntitle: Made-up\n${LIST_PROPERTY}: ${JSON.stringify(list)}\n---\n${body}`;
+
+describe('reading the list property', () => {
+	it('reads the list id from the note properties', () => {
+		expect(readNote(note('list-1', line(A)))).toEqual({ ids: [A], list: 'list-1' });
+		expect(readNote(`---\n${LIST_PROPERTY}: list-2\n---\n`).list).toBe('list-2');
+		expect(readNote(`---\n${LIST_PROPERTY}: [list-3]\n---\n`).list).toBe('list-3');
+	});
+
+	it('has no list without the property, or with an empty one', () => {
+		expect(readNote('no properties').list).toBeUndefined();
+		expect(readNote('---\ntitle: x\n---\n').list).toBeUndefined();
+		expect(readNote(`---\n${LIST_PROPERTY}:\n---\n`)).toEqual({ ids: [] });
+		expect(readNote(`---\n${LIST_PROPERTY}: ""\n---\n`)).toEqual({ ids: [] });
+		// a rule line later in the note is not a property block
+		expect(propertiesOf('text\n---\nmore')).toEqual({});
+	});
+
+	it('reports a property it cannot use', () => {
+		expect(readNote(`---\n${LIST_PROPERTY}: [a, b]\n---\n`).listProblem).toContain('names 2 lists');
+		expect(readNote(`---\n${LIST_PROPERTY}: {x: 1}\n---\n`).listProblem).toContain('not a list id');
+		expect(readNote('---\n: : bad: [\n---\n').listProblem).toContain('could not be read');
+		expect(listOf(null).listProblem).toBeTruthy();
+	});
+
+	it('writes a property block for new list notes that reads back the same', () => {
+		const text = newListNoteText('5f0c0ffee0000000000000aa', '== Added by TickTickSync (Brainforest) -- 2.0.16 == ');
+		expect(text.startsWith('---\n')).toBe(true);
+		expect(readNote(text).list).toBe('5f0c0ffee0000000000000aa');
+		expect(newListNoteText(undefined, 'body')).toBe('body');
+	});
+});
+
+describe('planDefaults: the default note follows the property', () => {
+	const known = new Set(['list-1', 'list-2']);
+	const run = (notes: Record<string, string>, files: { path: string; defaultProjectId?: string; defaultFromProperty?: boolean }[], taskFiles: string[] = []) =>
+		planDefaults({ files, index: indexOf(notes), exists: (p) => p in notes, knownLists: known, taskFiles });
+
+	it('makes the note that names a list its default note', () => {
+		const plan = run({ 'Projects/Garden.md': note('list-1') }, []);
+		expect(plan.defaults).toEqual([{ path: 'Projects/Garden.md', list: 'list-1', fromProperty: true, was: undefined }]);
+		expect(plan.lists).toBe(1);
+	});
+
+	it("follows the property over this device's record", () => {
+		const plan = run({ 'P.md': note('list-2') }, [{ path: 'P.md', defaultProjectId: 'list-1' }]);
+		expect(plan.defaults).toEqual([{ path: 'P.md', list: 'list-2', fromProperty: true, was: 'list-1' }]);
+	});
+
+	it('only marks the entry when the record already agrees', () => {
+		const plan = run({ 'P.md': note('list-1') }, [{ path: 'P.md', defaultProjectId: 'list-1' }]);
+		expect(plan.defaults).toEqual([{ path: 'P.md', list: 'list-1', fromProperty: true, was: 'list-1' }]);
+		expect(plan.listsInStep).toBe(1);
+		const again = run({ 'P.md': note('list-1') }, [{ path: 'P.md', defaultProjectId: 'list-1', defaultFromProperty: true }]);
+		expect(again.defaults).toEqual([]);
+	});
+
+	it("stops the list's other, empty default note being a default note", () => {
+		const plan = run({ 'P.md': note('list-1'), 'Tasks/List 1.md': '' }, [{ path: 'Tasks/List 1.md', defaultProjectId: 'list-1' }]);
+		expect(plan.defaults).toContainEqual({ path: 'Tasks/List 1.md', list: undefined, fromProperty: false, was: 'list-1' });
+	});
+
+	it('keeps another default note that still holds tasks, and says so', () => {
+		const plan = run({ 'P.md': note('list-1'), 'Tasks/List 1.md': '' }, [{ path: 'Tasks/List 1.md', defaultProjectId: 'list-1' }], ['Tasks/List 1.md']);
+		expect(plan.defaults.map((d) => d.path)).toEqual(['P.md']);
+		expect(plan.left[0]).toContain('still holds tasks');
+	});
+
+	it('does not guess when two notes name one list: nothing changes, a clash is reported', () => {
+		const plan = run({ 'A.md': note('list-1'), 'B.md': note('list-1') }, [{ path: 'A.md', defaultProjectId: 'list-1' }]);
+		expect(plan.defaults).toEqual([]);
+		expect(plan.clashes).toEqual([{ kind: 'list', id: 'list-1', paths: ['A.md', 'B.md'], kept: 'A.md' }]);
+	});
+
+	it('leaves a note alone whose property names an unknown list or is unusable', () => {
+		const plan = run({ 'A.md': note('not-a-list'), 'B.md': `---\n${LIST_PROPERTY}: [list-1, list-2]\n---\n` }, [{ path: 'B.md', defaultProjectId: 'list-1', defaultFromProperty: true }]);
+		expect(plan.defaults).toEqual([]);
+		expect(plan.left).toHaveLength(2);
+	});
+
+	it('stops a note being a default note once its property is removed', () => {
+		const plan = run({ 'P.md': 'no property now' }, [{ path: 'P.md', defaultProjectId: 'list-1', defaultFromProperty: true }]);
+		expect(plan.defaults).toEqual([{ path: 'P.md', list: undefined, fromProperty: false, was: 'list-1' }]);
+	});
+
+	it('keeps defaults set without a property (by hand on this device, or by list name)', () => {
+		const plan = run({ 'P.md': 'no property' }, [{ path: 'P.md', defaultProjectId: 'list-1' }]);
+		expect(plan.defaults).toEqual([]);
+	});
+
+	it('works with the task plan: a default note emptied by the rebuild can stop being a default note', () => {
+		const index = indexOf({ 'P.md': note('list-1', line(A)), 'Tasks/List 1.md': '' });
+		const plan = planRecordRebuild({
+			tasks: [{ localId: 'a', taskId: A, file: 'Tasks/List 1.md' }],
+			files: [{ path: 'Tasks/List 1.md', defaultProjectId: 'list-1' }],
+			index,
+			exists: () => true,
+			knownLists: known,
+		});
+		expect(plan.repoint.map((r) => r.to)).toEqual(['P.md']);
+		expect(plan.defaults).toContainEqual({ path: 'Tasks/List 1.md', list: undefined, fromProperty: false, was: 'list-1' });
+		expect(planSummary(plan)).toContain('1 default notes set from their property');
+	});
+});
+
+describe('pickDefaultFile', () => {
+	it('prefers the note whose property names the list, else the first as before', () => {
+		const files = [{ path: 'A.md', defaultProjectId: 'l' }, { path: 'B.md', defaultProjectId: 'l', defaultFromProperty: true }];
+		expect(pickDefaultFile(files, 'l')?.path).toBe('B.md');
+		expect(pickDefaultFile([files[0]], 'l')?.path).toBe('A.md');
+		expect(pickDefaultFile(files, 'other')).toBeUndefined();
 	});
 });

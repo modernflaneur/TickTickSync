@@ -8,6 +8,7 @@ import log from '@/utils/logger';
 import { db } from '@/db/dexie';
 import { getAllProjects, getLocalProjectById, isProjectArchived } from '@/db/projects';
 import { upsertFile, getAllFiles } from '@/db/files';
+import { newListNoteText } from '@/fork/recordRebuild';
 
 export class ProjectSyncService {
 	app: App;
@@ -151,7 +152,7 @@ export class ProjectSyncService {
 
 					const whoAdded = `${this.plugin.manifest.name} -- ${this.plugin.manifest.version}`;
 					log.debug(`Creating vault file: ${normalizedPath}`);
-					await this.app.vault.create(normalizedPath, `== Added by ${whoAdded} == `);
+					await this.app.vault.create(normalizedPath, newListNoteText(ttProjectId, `== Added by ${whoAdded} == `));
 				} catch (error) {
 					if ((error as Error).message?.includes('File already exists')) {
 						log.debug(`File already exists: ${newFilePath}`);
