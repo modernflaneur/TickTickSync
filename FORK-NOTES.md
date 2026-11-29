@@ -1,0 +1,153 @@
+# TickTickSync (Brainforest) — fork notes
+
+This is a fork of [TickTickSync](https://github.com/thesamim/TickTickSync) by thesamim, made for Brainforest. It fixes the fault that makes tasks appear twice in notes when one vault is used on two devices. Only general features go in.
+
+- **Upstream:** thesamim/TickTickSync, commit `41d2b2f` ("Handle archived, deleted and paused TickTick lists (2.0.16) (#405)"), version **2.0.16**.
+- **Fork branch:** `brainforest`. `master` is upstream, untouched.
+- **Licence:** GPL-3.0, as upstream. `LICENSE.md`, the author field and the copyright stay as they were. The fork's own files are under the same licence.
+- **Plugin id and name:** `tickticksync-brainforest`, "TickTickSync (Brainforest)". The version stays upstream's (2.0.16), so upstream's data migrations and "what's new" list behave as they would for an update.
+
+## The fault
+
+Since 2.0, TickTickSync keeps two things in a database (IndexedDB, through Dexie) on each device:
+
+- which note holds each task (`tasks.file`);
+- which note is each TickTick list's default note (`files.defaultProjectId`), the note where the list's new tasks go.
+
+Obsidian Sync carries notes, not that database. So the two Macs drift apart. A device whose record doesn't know that a task already sits in a note, or which note is a list's home, writes the task into the list's own note as well. The task is then in two notes. Notes deleted on one device also leave stale entries in the other device's record.
+
+## Map of the original (what reads and writes the record)
+
+The database is opened in `src/db/dexie.ts` as `<vault name> + "TickTickSync"`. The name doesn't include the plugin id, so the fork, with its own id, opens **the same database** as the original. Nothing about the name was changed.
+
+**`files` table (a note's default list).** Written by: `db/files.ts` (`upsertFile`, `deleteFile`, `updateFilePath`); `FileMetadataService.updateFileMetadata` and `deleteFileMetadata`; the "Set default ticktick project for current file" modal (`modals/DefaultProjectModal.ts`); `fileOperation.getOrCreateDefaultFile` and `synchronizeToFile`; `services/index.ts` (`registerNewVaultFile`, which matches a note to a list by file name; `cleanupGhostProjectFileRecords`; the database check); `ProjectSyncService` (list renamed or new); `FolderSyncService` and `FolderMigrationService` (list notes moved between folders); `ListLifecycleService` (archived or deleted lists). Read by: `FileMetadataService.getFilepathForProjectId` (where a list's new tasks go), `FileTaskQueries`, `VaultSyncCoordinator` (`determineTargetFile`, `ensureProjectFilesExist`, which re-creates a missing list note), the sync's file checks (`syncFiles`, which asks "clean up the database?" for missing notes), the status bar and the settings screens.
+
+**`tasks.file` (a task's note).** Written by: the pull from TickTick (`sync/pull.ts`, which keeps the old value, or `""` for a new task); `VaultSyncCoordinator.syncVaultWithDatabase` (after it writes a task into a note); `fileOperation.persistToFile` and `recordVaultSync`; `TaskModificationDetector` (a task line found in another note is treated as a move); `FileMetadataService` (`addTaskToFile`, `removeTaskFromFile`, `deleteFileMetadata`, `updateFilePath`); the duplicate window; the database check. Read by: `VaultSyncCoordinator` (a task whose recorded note exists stays there; otherwise it goes to its list's default note), `TaskModificationDetector.checkForTaskMove` (recorded note ≠ note where the line is ⇒ a move, which can move the task to another list in TickTick), `TaskDeletionHandler` and the deletion checks.
+
+The key points: a task with no usable record goes to its list's default note, even if the task is already in another note; and a record that points at the wrong note makes the plugin either add the task again or treat it as moved.
+
+## The changes
+
+Each was committed on its own, with its tests.
+
+### 0. Fork identity (`src/fork/identity.ts`, `main.ts`)
+
+- Own id and name in `manifest.json`, so Obsidian's updater never swaps it back.
+- **Settings copied on first load.** When the fork has no saved settings, it reads the original's `data.json` (`<config folder>/plugins/tickticksync/data.json`) through the vault adapter and saves it as its own. **The TickTick sign-in token is left out.** It is never copied, logged or written anywhere by the fork. The user signs in once in the fork's settings; that sign-in is upstream's code and stores the token where the plugin always keeps it, in the plugin's own `data.json`. Everything else is copied as saved, including `version`, so upstream's migrations don't run twice. The content is never logged.
+- **Stands down while the original is on.** Both open the same database, so running both would sync twice. If the original `tickticksync` is enabled, the fork shows a Notice and does nothing else (no sync, no events, no settings tab).
+
+### 1. A list's default note is kept in a property on that note
+
+**Why:** the property travels with the note through Obsidian Sync, so every device agrees where a list's tasks go.
+
+- The property is `tickticksync-project: <TickTick list id>` (the name suggested in the drafted upstream issue). A note's database entry now has a marker, `defaultFromProperty`, when its default list came from the property. No database version change was needed.
+- **The database follows the property:** at start-up, and while the plugin runs whenever a note's property changes, whether set on this device or brought in by Obsidian Sync.
+  - One note names a list → it is that list's default note on this device.
+  - The list's other default notes on this device stop being default notes when no task is recorded in them (typically the empty copy TickTickSync made in its tasks folder). If one still holds tasks, it stays, and the named note is preferred.
+  - A note whose property is removed stops being a default note (only if its default came from the property).
+  - A note without the property keeps what the device's database says, exactly as before.
+- **When a list has two default notes**, the one named by its property wins (`pickDefaultFile` in `db/files.ts`). Before, the first one in the database won, which depended on the alphabet.
+- **Where the property is written** (only on purpose, never by the rebuild):
+  - when the user sets or clears a note's default list with "Set default ticktick project for current file";
+  - in the list notes the plugin itself creates (three places: `fileOperation`, `ProjectSyncService`, `VaultSyncCoordinator.ensureProjectFilesExist`);
+  - by a new command, **"Write list properties from this device's default notes"**, which asks first and lists the notes. It writes the property only where a list has exactly one default note on this device; lists with two are skipped and listed in the console, so you choose by hand. This carries an existing set-up over.
+
+### 2. The task-to-note record is rebuilt from the id marks at start-up
+
+**Why:** the notes already say where each task is (`%%[ticktick_id:: …]%%` after each task line), and Obsidian Sync keeps them the same on every device.
+
+- At start-up, right after the database opens and **before** the first sync or anything else reads the record, the fork reads every note once (`RecordRebuildService.scanVault`) and indexes the ids on task lines. Marks outside task lines and inside code blocks don't count; neither do notes in TickTickSync's backup folder.
+- For each task in the record:
+  - its id is in **one** note → the record points at that note;
+  - its id is in **two or more** notes → see "Clashes" below;
+  - its id is in **no** note → the record is kept, unless the note it names is gone (change 3).
+  - A task deleted in TickTick keeps its record (the plugin's own deletion handling uses it to remove the line), unless its note is gone.
+- **Only the record changes.** No note is edited. `updatedAt` is not touched, so no task line is rewritten and nothing is sent to TickTick. Each change is applied only if the entry hasn't changed since it was read, under the same lock the sync uses.
+- The index then follows notes as they change, are renamed or deleted.
+- **A guard in the sync** (`VaultSyncCoordinator`): a task with no usable record (none, or a note that is gone) that is already in **one** note stays in that note, instead of being written into its list's note. This is the case of a task made on the other Mac, which this device's record has never seen. Without it, the rebuild alone would not stop that duplicate. If such a task is in **two** notes, it is not written again at all. A record that points at an existing note is never overridden here, so upstream's handling of moves and restored lists is unchanged.
+
+### 3. Entries for notes that no longer exist are cleared
+
+**Why:** stale entries make the plugin re-create deleted notes, ask "clean up the database?" on every sync, or send tasks to the wrong place.
+
+- At start-up, every note entry whose note is gone is removed. A task recorded in a gone note is pointed at the one note that holds it now, or else recorded as in no note (the same as answering yes to the plugin's own clean-up question).
+- A path the vault doesn't list is checked on disk before it counts as gone. So a lagging file list, or a path that differs only in letter case on the Mac's disk, never clears a live entry.
+- While the plugin runs, after a note is deleted or renamed, its old entry is removed when nothing needs it (no list, no task recorded in it). This is what Brainforest's "Tidy TickTickSync entries" did. Entries with tasks or a list are left to the plugin's own handling, as before, and the next start-up clears what is left.
+
+## Clashes: how the rebuild handles them
+
+It never guesses and never moves or deletes text.
+
+- **One task id in two or more notes.** The record keeps what it had. A Notice says how many tasks are in more than one note and that nothing was moved or deleted. The console has a warning line per task with the note paths and what the record keeps. During a sync, such a task with no usable record is not written into a third note. Each clash is announced once per session.
+- **One list named by two or more notes' property.** Nothing changes for that list. A Notice and a console line name the notes and the list's current default note.
+- **A property that can't be used** (it names several lists, is not an id, or the properties can't be read), or that names a list this device doesn't know: that note is left as it is, with a console line.
+
+You fix a clash by keeping one copy (or one property) in the notes. The next start-up, or the next note change, picks that up.
+
+## What changed in upstream's files
+
+For merging upstream's releases, these upstream files have small, marked edits ("Brainforest fork"): `manifest.json`, `eslint.config.mjs` (the brand "Brainforest" for the sentence-case rule), `src/main.ts`, `src/db/schema.ts`, `src/db/files.ts`, `src/repositories/FileMetadataService.ts`, `src/repositories/FileTaskQueries.ts`, `src/services/VaultSyncCoordinator.ts`, `src/services/ProjectSyncService.ts`, `src/fileOperation.ts`, `src/modals/DefaultProjectModal.ts`, and `dist/manifest.json` (the build copies `manifest.json`). Everything else is new, under `src/fork/` and `src/test/fork/`.
+
+## Checks
+
+No check talks to TickTick. The tests ran with networking switched off (`unshare -rn`), and upstream's API is mocked in every test that touches it.
+
+| Check | Result | Time |
+| --- | --- | --- |
+| Tests (`vitest`) | 44 files, 473 tests pass (upstream had 40 files, 411 tests; the fork adds 62) | about 18 s |
+| Type check (`tsc --noEmit`) | passes | about 3 s |
+| Lint (`eslint src/`) | 10 errors and 12 warnings, all in upstream's code and the same as at `41d2b2f`; none in the fork's code | about 10 s |
+| Build (`vite build`) | passes | about 1 s |
+
+The fork's tests use made-up notes and ids. The record tests run on the plugin's real database code through `fake-indexeddb`. A rough timing on made-up data: reading and indexing 6,000 notes with 24,000 tasks took about 0.3 s, and planning about 25 ms (not counting Obsidian's own file reads).
+
+**Not verified here:** nothing ran inside Obsidian or against TickTick. Not checked: the first-load settings copy against a real `data.json`; the sign-in; the Notices and the new command's dialog on screen; the "Set default" modal writing the property; the start-up time on the real vault; Obsidian Sync carrying the property to the other Mac; the phone.
+
+## Trade-offs to know
+
+- **A cross-list move made while the plugin was not running on this device.** Upstream notices that a task line moved from one list's note to another's by comparing the record with the note, and then moves the task in TickTick. The rebuild repoints the record first, so that one move isn't sent to TickTick (the task stays in its old TickTick list, in the new note, and nothing is duplicated or lost). Moves made while the plugin runs, and moves made on the other device, work as before.
+- **The property only appears where it is written** (see change 1). Until "Write list properties…" is run once, notes set as default before the fork keep relying on each device's database.
+- Start-up reads every note once. On a large vault this adds a moment before the first sync.
+
+## Switching over (Brainforest)
+
+1. Build a release for BRAT (the release workflow runs on a tag; `main.js` isn't in the repo).
+2. Switch the original TickTickSync **off** on every device that runs it. Don't uninstall it yet: its `data.json` is where the settings are copied from, and switching back is the undo.
+3. Switch the fork on, on the Air. Its settings are copied; sign in to TickTick once in its settings.
+4. Run "Write list properties from this device's default notes" on the Air (its record is in step today, thanks to Brainforest's record fix). Check the list in the dialog first. This adds `tickticksync-project` to the project notes, which Obsidian Sync carries to the Pro.
+5. Then the Pro: switch the original off, the fork on, sign in. At its start-up the fork brings the Pro's record in line with the notes.
+6. Any test that writes to TickTick still needs his typed go.
+
+**Undo:** switch the fork off and the original back on. The database is the same one, so the original carries on with the record as the fork left it. The `tickticksync-project` properties are harmless to the original, and can be removed with Obsidian's property tools.
+
+## Brainforest code that can go once the fork runs
+
+Paths are in `brainforest-plugin` at commit `ce14aef`.
+
+- **The record check (ISSUE 101, option A):**
+  - `src/core/outside/tickticksync.ts` (whole file, 133 lines: `TTS_TESTED`, `TTS_ID`, `idsIn`, `planTtsRecord`, `ttsLine`) and its export in `src/core/outside/index.ts` (line 10);
+  - `src/main.js` lines 6766–6775 (the command "Check TickTickSync's record (changes nothing)" and the `ttsKeep` start-up run) and lines 7021–7087 (`ttsRecord` with its comment);
+  - the setting `ttsKeep` in `src/core/settings/index.ts` (lines 32–34 and 66);
+  - `ttsPart`, `putTts` and `TTS_PART` in `src/speed.js` (lines 46–53, and the export), with "TickTickSync" taken out of `KEPT_PARTS` (line 45) once no device's sync-check note has that part;
+  - tests: `tests/core/tickticksync.test.mjs`, `tests/x101-tickticksync-record.test.mjs`, the line for that command in `tests/x10-load.test.mjs` (line 199), and the command count in `tests/harness.test.mjs` (line 28: 41 becomes 39 with the Tidy command gone too).
+  - Before deleting `ttsRecord`, its job of undefaulting TickTickSync's empty list copies is done by the fork only for notes with the `tickticksync-project` property, so run step 4 above first.
+- **The Tidy command and its watcher:**
+  - `src/main.js` lines 6777–6780 (command "Tidy TickTickSync entries"), line 6825 (the watcher's start), lines 7008–7019 (`tidyTickTickEntries`) and lines 7089–7107 (`watchTickTickEntries`);
+  - tests: the line in `tests/x10-load.test.mjs` (line 200), and in `tests/x1a-commands-hooks.test.mjs` the id in the command list (lines 14–15) and the "TickTickSync's entries" section (lines 129–188).
+- **ISSUE 109's stand-down:** the planned stand-down line in Sync check and Needs you is not built as of `ce14aef`, and is no longer needed: the fork has no version list to fall out of. Close ISSUE 109 (and ISSUE 101) once the fork runs on both Macs.
+- **Keep:** the `#ticktick` and `[ticktick_id::` rules in `src/core/index/queue.ts` (the fork writes the same marks), and the TickTick writer in `src/core/outside/ticktick.ts`.
+- **Re-point if anything still looks up the plugin by id:** the fork's id is `tickticksync-brainforest`. After the removals above, nothing in Brainforest's `src` looks it up.
+
+## Proposals (not built)
+
+His comment: "You can also consider if there are other improvements (considering also what we want to do with tasks) that we could add to the fork." The plan is one task list in Brainforest, from TickTick and from tick boxes in notes (typefold-approved.md, "Tasks: one list, from TickTick and from your tick boxes"). Ideas, most useful first:
+
+1. **A small public API for Brainforest.** For example `noteForTask(id)`, `taskIdsInNote(path)`, `listNoteFor(listId)` and an event when a sync finishes. Reason: the one task list must treat a synced line and its TickTick task as one task, matched by id. The fork's index already knows this, so Brainforest wouldn't need to reach into the plugin's insides again, which is what caused ISSUE 109.
+2. **Accept a list name in the property, or read a second property.** For example `tickticksync-project: Garden`, or a setting that names a property holding list names, such as Brainforest's `ticktick:`. Reason: one property per project note instead of two, and a readable value. Ids stay the default because names can change and repeat.
+3. **Check the record before each sync, not only at start-up**, using the live index. Reason: catches drift when the other Mac changes notes mid-session. Needs care, because upstream uses a record that differs from the notes to spot moves.
+4. **A "keep this copy" window for clashes**, listing both notes side by side, with nothing done automatically. Reason: today a clash is only reported; fixing it means finding the notes by hand.
+5. **Make the duplicate check real.** Upstream's `checkForDuplicates` works on the record, where a task can only have one note, so it never finds anything (and `fileOperation.checkForDuplicates` is empty). The fork's index could feed it. Reason: duplicates already in the vault would be shown at sync time.
+6. **Fix a settings-save window in upstream's update path.** `migrateData` saves the settings before they are loaded into memory, so for a moment `data.json` holds the defaults (the fork avoids this for its first-load copy). Worth reporting upstream.
+7. **Let "Set default project" offer a list whose only default note here is an empty copy.** Reason: today the modal hides any list that already has a default note on this device, so a project note can't be chosen while TickTickSync's own empty copy exists.
+8. **A tick from Brainforest's task list through the Tasks plugin, kept in step.** Before Brainforest ticks synced lines from its pages, test that TickTickSync accepts the Tasks plugin's done date on a synced line (the typefold plan says to test this first). If it doesn't, the fork is the place to fix it.
+9. **Offer the three changes upstream** as a pull request (his rule of 28 November: contribute upstream). Posting is his call.
