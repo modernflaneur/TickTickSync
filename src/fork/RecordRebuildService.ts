@@ -74,10 +74,12 @@ export class RecordRebuildService {
 		}));
 		this.plugin.registerEvent(this.app.vault.on('delete', (file) => {
 			this.index.remove(file.path);
+			this.scheduleClear(file.path);
 		}));
 		this.plugin.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
 			this.index.rename(oldPath, file.path);
 			if (this.isIgnored(file.path)) this.index.remove(file.path);
+			this.scheduleClear(oldPath);
 		}));
 	}
 
@@ -102,10 +104,13 @@ export class RecordRebuildService {
 			const started = performance.now();
 			await this.scanVault();
 			const tasks = (await db.tasks.toArray()).map((lt) => ({ localId: lt.localId, taskId: lt.taskId, file: lt.file ?? '' }));
+			const files = (await db.files.toArray()).map((f) => ({ path: f.path, defaultProjectId: f.defaultProjectId }));
+			const gone = await this.goneNotes([...tasks.map((t) => t.file), ...files.map((f) => f.path)]);
 			const plan = planRecordRebuild({
 				tasks,
+				files,
 				index: this.index,
-				exists: (path) => this.isNote(this.app.vault.getAbstractFileByPath(path)),
+				exists: (path) => !gone.has(path),
 			});
 			await this.apply(plan);
 			this.report(plan);
@@ -114,18 +119,67 @@ export class RecordRebuildService {
 		});
 	}
 
+	/**
+	 * The paths, among those given, of notes that no longer exist. A path the
+	 * vault doesn't know is checked on disk too (the vault's list can lag, and
+	 * on a case-insensitive disk a path may differ only in case), so an entry is
+	 * never treated as gone while its file is still there.
+	 */
+	private async goneNotes(paths: string[]): Promise<Set<string>> {
+		const gone = new Set<string>();
+		for (const path of new Set(paths)) {
+			if (!path || this.app.vault.getAbstractFileByPath(path)) continue;
+			try {
+				if (await this.app.vault.adapter.exists(path)) continue;
+			} catch {
+				continue; // can't tell: treat as still there
+			}
+			gone.add(path);
+		}
+		return gone;
+	}
+
 	/** Write the plan to the database. Only the record changes. */
 	private async apply(plan: RebuildPlan): Promise<void> {
-		if (plan.repoint.length === 0) return;
-		await db.transaction('rw', db.tasks, async () => {
+		if (plan.repoint.length === 0 && plan.dropFiles.length === 0) return;
+		await db.transaction('rw', db.tasks, db.files, async () => {
 			for (const r of plan.repoint) {
 				const current = await db.tasks.get(r.localId);
 				// changed since it was read: leave it
 				if (!current || (current.file ?? '') !== r.from) continue;
 				await db.tasks.update(r.localId, { file: r.to });
 			}
+			for (const path of plan.dropFiles) await db.files.delete(path);
 		});
-		for (const r of plan.repoint) log.debug(`Record rebuild: task ${r.taskId} now in ${r.to} (was ${r.from || 'no note'})`);
+		for (const r of plan.repoint) log.debug(`Record rebuild: task ${r.taskId} now in ${r.to || 'no note (its note is gone)'} (was ${r.from || 'no note'})`);
+		for (const path of plan.dropFiles) log.debug(`Record rebuild: removed the entry of ${path}, which no longer exists`);
+	}
+
+	/**
+	 * After a note is deleted or renamed while the plugin runs: remove its old
+	 * entry when nothing else needs it (no list's default, no task recorded in
+	 * it). Entries with tasks or a list are the synchronization's to handle, as
+	 * before; the next start-up clears what is left.
+	 */
+	async clearGoneEntry(path: string): Promise<boolean> {
+		if (!db) return false;
+		return await doWithLock(LOCK_TASKS, async () => {
+			if ((await this.goneNotes([path])).size === 0) return false;
+			const entry = await db.files.get(path);
+			if (!entry || entry.defaultProjectId) return false;
+			if ((await db.tasks.where('file').equals(path).count()) > 0) return false;
+			await db.files.delete(path);
+			log.debug(`Removed the entry of ${path}, which no longer exists`);
+			return true;
+		});
+	}
+
+	private scheduleClear(path: string): void {
+		if (!path.endsWith('.md')) return;
+		// let the plugin's own delete and rename handling run first
+		window.setTimeout(() => {
+			this.clearGoneEntry(path).catch((error) => log.warn(`Could not clear the entry of ${path}`, error));
+		}, 2000);
 	}
 
 	/** A Notice and a log line for each clash not reported yet this session. */

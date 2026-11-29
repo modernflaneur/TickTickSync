@@ -120,8 +120,15 @@ export interface RecordTask {
 	file: string;
 }
 
+/** One note entry as the record holds it. */
+export interface RecordFile {
+	path: string;
+	defaultProjectId?: string;
+}
+
 export interface RebuildInput {
 	tasks: RecordTask[];
+	files: RecordFile[];
 	index: VaultTaskIndex;
 	/** true when a note exists in the vault */
 	exists: (path: string) => boolean;
@@ -147,7 +154,10 @@ export interface Clash {
 }
 
 export interface RebuildPlan {
+	/** tasks pointed at another note; `to` is '' when the task is in no note and its note is gone */
 	repoint: TaskRepoint[];
+	/** note entries to remove, because the note no longer exists */
+	dropFiles: string[];
 	clashes: Clash[];
 	/** what was left alone, for the log */
 	left: string[];
@@ -160,7 +170,9 @@ export interface RebuildPlan {
  * For each task in the record:
  *  - its id is in exactly one note: the record points at that note;
  *  - its id is in two or more notes: the record is kept, and a clash reported;
- *  - its id is in no note: the record is kept (the next sync decides, as before).
+ *  - its id is in no note and its note is gone: the record says "in no note";
+ *  - its id is in no note but its note exists: the record is kept.
+ * Each note entry whose note no longer exists is removed.
  */
 export function planRecordRebuild(input: RebuildInput): RebuildPlan {
 	const repoint: TaskRepoint[] = [];
@@ -183,16 +195,23 @@ export function planRecordRebuild(input: RebuildInput): RebuildPlan {
 		}
 		// in no note
 		if (!t.file) inStep++;
+		else if (!input.exists(t.file)) repoint.push({ localId: t.localId, taskId: t.taskId, from: t.file, to: '' });
 		else left.push(`task ${t.taskId}: the record says ${t.file}, but no note holds it`);
 	}
 
-	return { repoint, clashes, left, counts: { tasks: input.tasks.length, inStep } };
+	const dropFiles = input.files.filter((f) => f.path && !input.exists(f.path)).map((f) => f.path).sort();
+
+	return { repoint, dropFiles, clashes, left, counts: { tasks: input.tasks.length, inStep } };
 }
 
 /** The plan in one line, for the log. */
 export function planSummary(plan: RebuildPlan): string {
 	const parts = [`${plan.counts.inStep} of ${plan.counts.tasks} tasks already in step`];
-	if (plan.repoint.length) parts.push(`${plan.repoint.length} pointed at the note that holds them`);
+	const found = plan.repoint.filter((r) => r.to).length;
+	const cleared = plan.repoint.length - found;
+	if (found) parts.push(`${found} pointed at the note that holds them`);
+	if (cleared) parts.push(`${cleared} whose note is gone now in no note`);
+	if (plan.dropFiles.length) parts.push(`${plan.dropFiles.length} entries of notes that are gone removed`);
 	if (plan.clashes.length) parts.push(`${plan.clashes.length} clashes left as they were`);
 	if (plan.left.length) parts.push(`${plan.left.length} other entries left alone`);
 	return parts.join('; ') + '.';

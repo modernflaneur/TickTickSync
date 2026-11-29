@@ -15,7 +15,7 @@ vi.mock('@/ui/settings/settingsstore', () => ({ settingsStore: { set: vi.fn(), s
 vi.mock('@/utils/logger', () => ({ default: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), setLevel: vi.fn() } }));
 
 import { RecordRebuildService } from '@/fork/RecordRebuildService';
-import { fakeApp, freshDb, localTask, taskLine } from './harness';
+import { fakeApp, freshDb, localFile, localTask, taskLine } from './harness';
 import type TickTickSync from '@/main';
 import type { App } from 'obsidian';
 
@@ -130,5 +130,56 @@ describe('RecordRebuildService (on the real database, fake-indexeddb)', () => {
 	it('knows nothing before the vault has been read', () => {
 		const { service } = setup();
 		expect(service.noteFor(A)).toEqual({ kind: 'none' });
+	});
+
+	it('clears entries of notes that no longer exist, and the tasks recorded in them', async () => {
+		const db = await freshDb();
+		const { app, service } = setup();
+		app.vault.files.set('Moved here.md', taskLine(A));
+		await db.files.bulkPut([localFile('Deleted list note.md', 'list-1'), localFile('Deleted plain.md'), localFile('Moved here.md')]);
+		await db.tasks.bulkPut([localTask(A, 'Deleted list note.md'), localTask(B, 'Deleted plain.md')]);
+
+		const plan = await service.run();
+
+		expect((await db.files.toArray()).map((f) => f.path)).toEqual(['Moved here.md']);
+		expect((await db.tasks.get('tt:' + A))?.file).toBe('Moved here.md');
+		expect((await db.tasks.get('tt:' + B))?.file).toBe('');
+		expect(plan.dropFiles).toEqual(['Deleted list note.md', 'Deleted plain.md']);
+	});
+
+	it('never treats an entry as gone while its file is still on disk', async () => {
+		const db = await freshDb();
+		const { app, service } = setup();
+		// on disk (for example, under another letter case) but not in the vault's list
+		app.vault.adapter.exists = async (p: string) => p === 'tasks/list.md';
+		await db.files.put(localFile('tasks/list.md', 'list-1'));
+		await db.tasks.put(localTask(A, 'tasks/list.md'));
+
+		const plan = await service.run();
+
+		expect(plan.dropFiles).toEqual([]);
+		expect((await db.files.get('tasks/list.md'))?.defaultProjectId).toBe('list-1');
+		expect((await db.tasks.get('tt:' + A))?.file).toBe('tasks/list.md');
+	});
+
+	it('after a delete or rename, removes an old entry only when nothing needs it', async () => {
+		const db = await freshDb();
+		const { service } = setup();
+		await db.files.bulkPut([localFile('Empty.md'), localFile('List.md', 'list-1'), localFile('Holds a task.md')]);
+		await db.tasks.put(localTask(A, 'Holds a task.md'));
+
+		expect(await service.clearGoneEntry('Empty.md')).toBe(true);
+		expect(await service.clearGoneEntry('List.md')).toBe(false);
+		expect(await service.clearGoneEntry('Holds a task.md')).toBe(false);
+		expect((await db.files.toArray()).map((f) => f.path).sort()).toEqual(['Holds a task.md', 'List.md']);
+	});
+
+	it('keeps the entry of a note that still exists after a rename event', async () => {
+		const db = await freshDb();
+		const { app, service } = setup();
+		app.vault.files.set('Still here.md', '');
+		await db.files.put(localFile('Still here.md'));
+		expect(await service.clearGoneEntry('Still here.md')).toBe(false);
+		expect(await db.files.get('Still here.md')).toBeTruthy();
 	});
 });

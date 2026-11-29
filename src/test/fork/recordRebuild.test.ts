@@ -83,6 +83,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 		const index = indexOf({ 'Project.md': line(A), 'Tasks/List.md': '' });
 		const plan = planRecordRebuild({
 			tasks: [{ localId: 'tt:' + A, taskId: A, file: 'Tasks/List.md' }],
+			files: [],
 			index,
 			exists: exists(['Project.md', 'Tasks/List.md']),
 		});
@@ -93,6 +94,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 	it('fills in the note of a task the record had in no note', () => {
 		const plan = planRecordRebuild({
 			tasks: [{ localId: 'l1', taskId: A, file: '' }],
+			files: [],
 			index: indexOf({ 'Project.md': line(A) }),
 			exists: exists(['Project.md']),
 		});
@@ -102,6 +104,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 	it('changes nothing when the record already matches', () => {
 		const plan = planRecordRebuild({
 			tasks: [{ localId: 'l1', taskId: A, file: 'Project.md' }],
+			files: [],
 			index: indexOf({ 'Project.md': line(A) }),
 			exists: exists(['Project.md']),
 		});
@@ -112,6 +115,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 	it('does not guess when one id is in two notes: keeps the record and reports a clash', () => {
 		const plan = planRecordRebuild({
 			tasks: [{ localId: 'l1', taskId: A, file: 'Two.md' }],
+			files: [],
 			index: indexOf({ 'One.md': line(A), 'Two.md': line(A) }),
 			exists: exists(['One.md', 'Two.md']),
 		});
@@ -122,6 +126,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 	it('reports a clash even when the record points at neither copy', () => {
 		const plan = planRecordRebuild({
 			tasks: [{ localId: 'l1', taskId: A, file: 'Elsewhere.md' }],
+			files: [],
 			index: indexOf({ 'One.md': line(A), 'Two.md': line(A), 'Elsewhere.md': '' }),
 			exists: exists(['One.md', 'Two.md', 'Elsewhere.md']),
 		});
@@ -132,6 +137,7 @@ describe('planRecordRebuild: the task-to-note record', () => {
 	it('leaves a task alone when no note holds it but its note exists', () => {
 		const plan = planRecordRebuild({
 			tasks: [{ localId: 'l1', taskId: A, file: 'Project.md' }],
+			files: [],
 			index: indexOf({ 'Project.md': 'text only' }),
 			exists: exists(['Project.md']),
 		});
@@ -147,11 +153,68 @@ describe('planRecordRebuild: the task-to-note record', () => {
 				{ localId: 'b', taskId: B, file: 'P.md' },
 				{ localId: 'c', taskId: C, file: 'P.md' },
 			],
+			files: [],
 			index,
 			exists: exists(['P.md', 'Q.md', 'R.md']),
 		});
 		expect(plan.repoint.map((r) => r.taskId)).toEqual([C]);
 		expect(plan.clashes.map((c) => c.id)).toEqual([B]);
 		expect(planSummary(plan)).toBe('1 of 3 tasks already in step; 1 pointed at the note that holds them; 1 clashes left as they were.');
+	});
+
+	it('clears the note of a task whose note is gone and that no note holds', () => {
+		const plan = planRecordRebuild({
+			tasks: [{ localId: 'l1', taskId: A, file: 'Deleted.md' }],
+			files: [],
+			index: indexOf({ 'Other.md': 'nothing' }),
+			exists: exists(['Other.md']),
+		});
+		expect(plan.repoint).toEqual([{ localId: 'l1', taskId: A, from: 'Deleted.md', to: '' }]);
+		expect(planSummary(plan)).toContain('1 whose note is gone now in no note');
+	});
+
+	it('points a task whose note is gone at the note that holds it now', () => {
+		const plan = planRecordRebuild({
+			tasks: [{ localId: 'l1', taskId: A, file: 'Old name.md' }],
+			files: [{ path: 'Old name.md' }],
+			index: indexOf({ 'New name.md': line(A) }),
+			exists: exists(['New name.md']),
+		});
+		expect(plan.repoint).toEqual([{ localId: 'l1', taskId: A, from: 'Old name.md', to: 'New name.md' }]);
+		expect(plan.dropFiles).toEqual(['Old name.md']);
+	});
+
+	it('keeps a clash as it is even when the recorded note is gone', () => {
+		const plan = planRecordRebuild({
+			tasks: [{ localId: 'l1', taskId: A, file: 'Gone.md' }],
+			files: [],
+			index: indexOf({ 'One.md': line(A), 'Two.md': line(A) }),
+			exists: exists(['One.md', 'Two.md']),
+		});
+		expect(plan.repoint).toEqual([]);
+		expect(plan.clashes[0].kept).toBe('Gone.md');
+	});
+});
+
+describe('planRecordRebuild: entries of notes that are gone', () => {
+	it('removes each entry whose note no longer exists, with or without a list', () => {
+		const plan = planRecordRebuild({
+			tasks: [],
+			files: [{ path: 'Here.md', defaultProjectId: 'list-1' }, { path: 'Gone list.md', defaultProjectId: 'list-2' }, { path: 'Gone plain.md' }],
+			index: indexOf({ 'Here.md': '' }),
+			exists: (p) => p === 'Here.md',
+		});
+		expect(plan.dropFiles).toEqual(['Gone list.md', 'Gone plain.md']);
+		expect(planSummary(plan)).toContain('2 entries of notes that are gone removed');
+	});
+
+	it('keeps every entry whose note exists', () => {
+		const plan = planRecordRebuild({
+			tasks: [],
+			files: [{ path: 'A.md' }, { path: 'B.md', defaultProjectId: 'x' }],
+			index: indexOf({ 'A.md': '', 'B.md': '' }),
+			exists: () => true,
+		});
+		expect(plan.dropFiles).toEqual([]);
 	});
 });
