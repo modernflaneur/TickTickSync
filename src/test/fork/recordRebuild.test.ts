@@ -152,6 +152,21 @@ describe('planRecordRebuild: the task-to-note record', () => {
 		expect(plan.left).toHaveLength(1);
 	});
 
+	it("leaves a deleted task's record to the plugin's own deletion handling", () => {
+		const plan = planRecordRebuild({
+			tasks: [
+				{ localId: 'a', taskId: A, file: '', deleted: true },
+				{ localId: 'b', taskId: B, file: 'Other.md', deleted: true },
+				{ localId: 'c', taskId: C, file: 'Gone.md', deleted: true },
+			],
+			files: [],
+			index: indexOf({ 'P.md': `${line(A)}\n${line(B)}`, 'Other.md': '' }),
+			knownLists: new Set(),
+			exists: (p) => p !== 'Gone.md',
+		});
+		expect(plan.repoint).toEqual([{ localId: 'c', taskId: C, from: 'Gone.md', to: '' }]);
+	});
+
 	it('handles many tasks at once and sums up', () => {
 		const index = indexOf({ 'P.md': `${line(A)}\n${line(B)}`, 'Q.md': line(B), 'R.md': line(C) });
 		const plan = planRecordRebuild({

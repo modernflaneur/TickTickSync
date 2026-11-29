@@ -169,6 +169,8 @@ export interface RecordTask {
 	localId: string;
 	taskId: string;
 	file: string;
+	/** deleted in TickTick; the plugin removes its line itself */
+	deleted?: boolean;
 }
 
 /** One note entry as the record holds it. */
@@ -237,6 +239,8 @@ export interface RebuildPlan {
  *  - its id is in two or more notes: the record is kept, and a clash reported;
  *  - its id is in no note and its note is gone: the record says "in no note";
  *  - its id is in no note but its note exists: the record is kept.
+ * A task deleted in TickTick keeps its record (the plugin's own deletion
+ * handling uses it to remove the line), unless its note is gone.
  */
 export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists'>) {
 	const repoint: TaskRepoint[] = [];
@@ -246,6 +250,11 @@ export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists'
 
 	for (const t of input.tasks) {
 		if (!t.taskId) continue;
+		if (t.deleted) {
+			if (t.file && !input.exists(t.file)) repoint.push({ localId: t.localId, taskId: t.taskId, from: t.file, to: '' });
+			else inStep++;
+			continue;
+		}
 		const holders = input.index.holders(t.taskId);
 		if (holders.length === 1) {
 			const only = holders[0];

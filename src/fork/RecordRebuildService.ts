@@ -106,7 +106,7 @@ export class RecordRebuildService {
 		return await doWithLock(LOCK_TASKS, async () => {
 			const started = performance.now();
 			await this.scanVault();
-			const tasks = (await db.tasks.toArray()).map((lt) => ({ localId: lt.localId, taskId: lt.taskId, file: lt.file ?? '' }));
+			const tasks = (await db.tasks.toArray()).map((lt) => ({ localId: lt.localId, taskId: lt.taskId, file: lt.file ?? '', deleted: !!lt.deleted }));
 			const files = (await db.files.toArray()).map((f) => ({ path: f.path, defaultProjectId: f.defaultProjectId, defaultFromProperty: f.defaultFromProperty }));
 			const gone = await this.goneNotes([...tasks.map((t) => t.file), ...files.map((f) => f.path)]);
 			const plan = planRecordRebuild({
