@@ -37,6 +37,9 @@ import { initDB } from '@/db/dexie';
 import { migrateFromDataJson } from '@/db/migrations';
 import type { DeviceInfo } from '@/db/schema';
 
+//Brainforest fork
+import { originalDataPath, originalIsEnabled, settingsFromOriginal } from '@/fork/identity';
+
 //NEW: Repository layer
 import { FileMetadataService } from '@/repositories/FileMetadataService';
 import { TaskRepository } from '@/repositories/TaskRepository';
@@ -194,6 +197,13 @@ export default class TickTickSync extends Plugin {
 	async loadSettings() {
 		try {
 			let data = await this.loadData() as Record<string, unknown> | null;
+			let copiedFromOriginal = false;
+			if (!data) {
+				// Brainforest fork: first load under the fork's own id. Copy the
+				// original plugin's settings (never its sign-in token).
+				data = await this.copyOriginalSettings();
+				copiedFromOriginal = !!data;
+			}
 			if (!data) {
 				data = { version: this.manifest.version };
 				await this.saveData(data);
@@ -209,11 +219,38 @@ export default class TickTickSync extends Plugin {
 			}
 			const settings = Object.assign({}, DEFAULT_SETTINGS, data);
 			updateSettings(settings);
+			if (copiedFromOriginal) {
+				// migrateData may have saved the in-memory defaults while it
+				// bumped the version; save the copied settings once more.
+				await this.saveSettings();
+			}
 		} catch (error) {
 			log.error('Failed to load data:( ' + String(error) + ')');
 			return false; // Returning false indicates that the setting loading failed
 		}
 		return true; // Returning true indicates that the settings are loaded successfully
+	}
+
+	/**
+	 * Brainforest fork: read the original TickTickSync's data.json through the
+	 * vault adapter and save it as this plugin's settings, without the sign-in
+	 * token. Returns null when there is nothing to copy. Never logs the content.
+	 */
+	private async copyOriginalSettings(): Promise<Record<string, unknown> | null> {
+		try {
+			const path = originalDataPath(this.app.vault.configDir);
+			const adapter = this.app.vault.adapter;
+			if (!(await adapter.exists(path))) return null;
+			const copied = settingsFromOriginal(await adapter.read(path));
+			if (!copied) return null;
+			await this.saveData(copied);
+			log.info('Settings copied from the original TickTickSync (sign-in not copied).');
+			new Notice('TickTickSync (Brainforest): settings copied from TickTickSync. Please sign in to TickTick once in the settings.', 15000);
+			return copied;
+		} catch (error) {
+			log.warn('Could not copy the original TickTickSync settings.', error instanceof Error ? error.message : String(error));
+			return null;
+		}
 	}
 
 	async saveSettings() {
@@ -537,6 +574,14 @@ export default class TickTickSync extends Plugin {
 	}
 
 	private async pluginLoad() {
+		// Brainforest fork: the original and the fork share one database, so
+		// they must never run together.
+		const enabledPlugins = (this.app as unknown as { plugins?: { enabledPlugins?: Set<string> } }).plugins?.enabledPlugins;
+		if (originalIsEnabled(this.manifest.id, enabledPlugins)) {
+			log.warn('The original TickTickSync is switched on. This fork stays idle until it is switched off.');
+			new Notice('TickTickSync (Brainforest) is not running: switch off the original TickTickSync plugin first, then reload.', 0);
+			return;
+		}
 		// This adds a settings tab so the user can configure various aspects of the plugin
 		this.addSettingTab(new TickTickSyncSettingTab(this.app, this));
 

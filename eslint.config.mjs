@@ -20,7 +20,7 @@ export default defineConfig([
 			"obsidianmd/ui/sentence-case": [
 				"warn",
 				{
-					brands: ["TickTickSync"],
+					brands: ["TickTickSync", "Brainforest"],
 				},
 			],
 			"obsidianmd/settings-tab/no-deprecated-display": "off",

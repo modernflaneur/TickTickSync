@@ -1,9 +1,9 @@
 {
-	"id": "tickticksync",
-	"name": "TickTickSync",
+	"id": "tickticksync-brainforest",
+	"name": "TickTickSync (Brainforest)",
 	"version": "2.0.16",
 	"minAppVersion": "1.12.7",
-	"description": "Sync tasks and notes bidirectionally with TickTick.",
+	"description": "Sync tasks and notes bidirectionally with TickTick. Brainforest fork: the record of which note holds each task follows the vault.",
 	"author": "thesamim",
 	"authorUrl": "https://github.com/thesamim",
 	"isDesktopOnly": false,
