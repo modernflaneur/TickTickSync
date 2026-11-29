@@ -709,8 +709,9 @@ export default class TickTickSync extends Plugin {
 					...(skipped.length ? [`${skipped.length} list(s) have more than one default note on this device and are skipped; see the developer console.`] : []),
 				];
 				if (!(await new ConfirmModal(this.app, 'Write list properties', lines, 'Write properties').ask())) return;
-				const n = await this.recordRebuild.writeListPropertiesFromRecord();
-				new Notice(`List property written to ${n} note(s).`);
+				// only the notes shown, each checked again just before it is written
+				const { written, skipped: changed } = await this.recordRebuild.writeListPropertiesFromRecord(write);
+				new Notice(`List property written to ${written} note(s).${changed.length ? ` ${changed.length} changed while the dialog was open and were skipped; see the developer console.` : ''}`);
 			}
 		});
 		this.addCommand({

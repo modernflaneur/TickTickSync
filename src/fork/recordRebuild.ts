@@ -27,6 +27,10 @@ export const LIST_PROPERTY = 'tickticksync-project';
 export interface NoteFacts {
 	/** ids of the tasks whose lines are in the note, each once */
 	ids: string[];
+	/** task lines with the #ticktick tag but no id yet: the sync would create them in TickTick */
+	unsynced?: number;
+	/** task lines with neither the tag nor an id: full-vault sync would tag and create them */
+	untagged?: number;
 	/** the list id its `tickticksync-project` property names */
 	list?: string;
 	/** why the property couldn't be used, when it is there but unusable */
@@ -37,26 +41,61 @@ export interface NoteFacts {
 const TASK_LINE = /^[\s>]*(?:[-*+]|\d+\.) +\[.\]/u;
 /** The id mark the plugin writes after a task: %%[ticktick_id:: <id>]%% */
 const ID_MARK = /\[ticktick_id::\s*([^\]\s]+)\s*\]/u;
-/** A fenced code block starts or ends. */
-const FENCE = /^\s*(```|~~~)/u;
+/** A fenced code block starts or ends, also inside a quote. */
+const FENCE = /^[ \t>]*(`{3,}|~{3,})/u;
+/** A task line the plugin itself would send to TickTick (its own pattern, REGEX.TickTick_TAG). */
+const TAGGED_TASK = /^\s*- \[[x ]\] [\s\S]*#ticktick/iu;
+/** A plain task line the plugin's full-vault sync would tag. */
+const PLAIN_TASK = /^\s*- \[[x ]\] /iu;
+
+/** How many lines the note's properties (front matter) take at the top, 0 when it has none. */
+function frontMatterLines(lines: string[]): number {
+	if (lines.length === 0 || lines[0].replace(/^\uFEFF/u, '') !== '---') return 0;
+	for (let i = 1; i < lines.length; i++) {
+		if (/^(?:---|\.\.\.)[ \t]*$/u.test(lines[i])) return i + 1;
+	}
+	return 0;
+}
 
 /**
- * The task ids in a note's text. Only task lines count (as the plugin itself
- * reads them); marks inside fenced code blocks are ignored.
+ * What a note's lines say about tasks: the ids on task lines, and how many
+ * task lines are not in TickTick yet. Only task lines count (as the plugin
+ * itself reads them); lines in the properties at the top and in fenced code
+ * blocks (also quoted ones) are ignored.
  */
-export function taskIdsInText(text: string): string[] {
+export function scanTaskLines(text: string): { ids: string[]; unsynced: number; untagged: number } {
 	const ids = new Set<string>();
-	let inFence = false;
-	for (const line of String(text ?? '').split(/\r?\n/u)) {
-		if (FENCE.test(line)) {
-			inFence = !inFence;
-			continue;
+	let unsynced = 0;
+	let untagged = 0;
+	const lines = String(text ?? '').split(/\r?\n/u);
+	let fence: string | null = null;
+	for (let i = frontMatterLines(lines); i < lines.length; i++) {
+		const line = lines[i];
+		const mark = FENCE.exec(line)?.[1];
+		if (mark) {
+			if (fence === null) {
+				fence = mark;
+				continue;
+			}
+			// a fence closes only with the same character, at least as long
+			if (mark[0] === fence[0] && mark.length >= fence.length) {
+				fence = null;
+				continue;
+			}
 		}
-		if (inFence || !TASK_LINE.test(line)) continue;
+		if (fence !== null || !TASK_LINE.test(line)) continue;
 		const m = ID_MARK.exec(line);
 		if (m?.[1]) ids.add(m[1]);
+		else if (line.includes('ticktick_id')) continue;
+		else if (TAGGED_TASK.test(line)) unsynced++;
+		else if (PLAIN_TASK.test(line)) untagged++;
 	}
-	return [...ids];
+	return { ids: [...ids], unsynced, untagged };
+}
+
+/** The task ids in a note's text (see scanTaskLines). */
+export function taskIdsInText(text: string): string[] {
+	return scanTaskLines(text).ids;
 }
 
 /**
@@ -94,7 +133,16 @@ export function listOf(properties: Record<string, unknown> | null): { list?: str
 
 /** What a note's text tells the record. */
 export function readNote(text: string): NoteFacts {
-	return { ids: taskIdsInText(text), ...listOf(propertiesOf(text)) };
+	return { ...scanTaskLines(text), ...listOf(propertiesOf(text)) };
+}
+
+/**
+ * How many task lines in a note the synchronization would send to TickTick as
+ * new tasks: tagged lines, and with full-vault sync also untagged ones.
+ */
+export function unsyncedIn(facts: NoteFacts | undefined, fullVaultSync = false): number {
+	if (!facts) return 0;
+	return (facts.unsynced ?? 0) + (fullVaultSync ? (facts.untagged ?? 0) : 0);
 }
 
 /** True when two readings of a note differ in what they say about its list. */
@@ -178,6 +226,8 @@ export interface RecordFile {
 	path: string;
 	defaultProjectId?: string;
 	defaultFromProperty?: boolean;
+	/** its new task lines wait for the user before they are sent to TickTick */
+	heldNewTasks?: boolean;
 }
 
 export interface RebuildInput {
@@ -188,6 +238,8 @@ export interface RebuildInput {
 	exists: (path: string) => boolean;
 	/** the TickTick list ids this device knows (its list cache and the inbox) */
 	knownLists: Set<string>;
+	/** the plugin's full-vault sync is on (untagged task lines are sent too) */
+	fullVaultSync?: boolean;
 }
 
 /** A task the record will point at another note. */
@@ -206,6 +258,12 @@ export interface DefaultChange {
 	fromProperty: boolean;
 	/** what the entry said before, if anything */
 	was?: string;
+	/**
+	 * The note becomes this list's note and holds task lines that aren't in
+	 * TickTick yet: they wait for the user (see heldNewTasks) instead of being
+	 * sent by the next automatic sync.
+	 */
+	hold?: number;
 }
 
 /** Something the vault doesn't make clear, so the record is left as it is. */
@@ -223,6 +281,8 @@ export interface Clash {
 export interface RebuildPlan {
 	/** tasks pointed at another note; `to` is '' when the task is in no note and its note is gone */
 	repoint: TaskRepoint[];
+	/** entries of gone notes that are kept for the plugin's own clean-up question */
+	keepFiles: string[];
 	/** note entries to remove, because the note no longer exists */
 	dropFiles: string[];
 	/** default notes set or cleared to follow the notes' property */
@@ -240,19 +300,32 @@ export interface RebuildPlan {
  *  - its id is in no note and its note is gone: the record says "in no note";
  *  - its id is in no note but its note exists: the record is kept.
  * A task deleted in TickTick keeps its record (the plugin's own deletion
- * handling uses it to remove the line), unless its note is gone.
+ * handling uses it to remove the line), unless its note is gone. When its note
+ * is gone but its line is still in a note (the note was renamed while the
+ * plugin was off), the record is kept, and so is the gone note's entry unless
+ * it was a list's note: a deleted task recorded in no note has its line
+ * removed without a question, so that is left to the plugin's own "clean up
+ * the database?" question (or, without the entry, the line simply stays).
  */
 export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists'>) {
 	const repoint: TaskRepoint[] = [];
 	const clashes: Clash[] = [];
 	const left: string[] = [];
+	const keepFiles = new Set<string>();
 	let inStep = 0;
 
 	for (const t of input.tasks) {
 		if (!t.taskId) continue;
 		if (t.deleted) {
-			if (t.file && !input.exists(t.file)) repoint.push({ localId: t.localId, taskId: t.taskId, from: t.file, to: '' });
-			else inStep++;
+			if (t.file && !input.exists(t.file)) {
+				const holders = input.index.holders(t.taskId);
+				if (holders.length > 0) {
+					keepFiles.add(t.file);
+					left.push(`task ${t.taskId}: deleted in TickTick, its note ${t.file} is gone and its line is still in ${holders.join(', ')}; left to the plugin's own clean-up question`);
+				} else {
+					repoint.push({ localId: t.localId, taskId: t.taskId, from: t.file, to: '' });
+				}
+			} else inStep++;
 			continue;
 		}
 		const holders = input.index.holders(t.taskId);
@@ -271,7 +344,7 @@ export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists'
 		else if (!input.exists(t.file)) repoint.push({ localId: t.localId, taskId: t.taskId, from: t.file, to: '' });
 		else left.push(`task ${t.taskId}: the record says ${t.file}, but no note holds it`);
 	}
-	return { repoint, clashes, left, inStep };
+	return { repoint, clashes, left, inStep, keepFiles };
 }
 
 /**
@@ -287,8 +360,11 @@ export function planTasks(input: Pick<RebuildInput, 'tasks' | 'index' | 'exists'
  *  - a note whose property is unusable, or names a list this device doesn't
  *    know, is left as it is.
  * Notes without the property keep what this device's record says.
+ * A note that becomes a list's note while it holds task lines that aren't in
+ * TickTick yet is marked to hold them (`hold`), so the synchronization doesn't
+ * send them until the user says so.
  */
-export function planDefaults(input: Pick<RebuildInput, 'files' | 'index' | 'exists' | 'knownLists'> & {
+export function planDefaults(input: Pick<RebuildInput, 'files' | 'index' | 'exists' | 'knownLists' | 'fullVaultSync'> & {
 	/** the note each task is recorded in, after the task plan */
 	taskFiles: string[];
 	/** entries that are being removed */
@@ -331,9 +407,14 @@ export function planDefaults(input: Pick<RebuildInput, 'files' | 'index' | 'exis
 		const row = rowOf.get(home);
 		let fine = true;
 		if (!row || row.defaultProjectId !== list || !row.defaultFromProperty) {
-			defaults.push({ path: home, list, fromProperty: true, was: row?.defaultProjectId });
+			const change: DefaultChange = { path: home, list, fromProperty: true, was: row?.defaultProjectId };
 			// already this list's default: only the marker changes, which isn't a real change
-			if (row?.defaultProjectId !== list) fine = false;
+			if (row?.defaultProjectId !== list) {
+				fine = false;
+				const waiting = unsyncedIn(input.index.facts(home), input.fullVaultSync);
+				if (waiting > 0) change.hold = waiting;
+			}
+			defaults.push(change);
 		}
 		for (const other of rows) {
 			if (other.path === home || other.defaultProjectId !== list) continue;
@@ -365,7 +446,10 @@ export function planDefaults(input: Pick<RebuildInput, 'files' | 'index' | 'exis
  */
 export function planRecordRebuild(input: RebuildInput): RebuildPlan {
 	const tasks = planTasks(input);
-	const dropFiles = input.files.filter((f) => f.path && !input.exists(f.path)).map((f) => f.path).sort();
+	// a kept entry of a list's note would make the plugin re-create the note,
+	// so only a plain note's entry is kept; the task's record is kept either way
+	const kept = new Set(input.files.filter((f) => tasks.keepFiles.has(f.path) && !f.defaultProjectId).map((f) => f.path));
+	const dropFiles = input.files.filter((f) => f.path && !input.exists(f.path) && !kept.has(f.path)).map((f) => f.path).sort();
 	const moved = new Map(tasks.repoint.map((r) => [r.localId, r.to]));
 	const lists = planDefaults({
 		...input,
@@ -374,6 +458,7 @@ export function planRecordRebuild(input: RebuildInput): RebuildPlan {
 	});
 	return {
 		repoint: tasks.repoint,
+		keepFiles: [...kept].sort(),
 		dropFiles,
 		defaults: lists.defaults,
 		clashes: [...tasks.clashes, ...lists.clashes],
@@ -393,6 +478,8 @@ export function planSummary(plan: RebuildPlan): string {
 	const set = plan.defaults.filter((d) => d.list && d.was !== d.list).length;
 	const unset = plan.defaults.filter((d) => !d.list).length;
 	if (set) parts.push(`${set} default notes set from their property`);
+	const held = plan.defaults.filter((d) => d.hold).length;
+	if (held) parts.push(`${held} of them hold new tasks until you send them`);
 	if (unset) parts.push(`${unset} notes no longer default notes`);
 	if (plan.dropFiles.length) parts.push(`${plan.dropFiles.length} entries of notes that are gone removed`);
 	if (plan.clashes.length) parts.push(`${plan.clashes.length} clashes left as they were`);

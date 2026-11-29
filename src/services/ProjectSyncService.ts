@@ -9,6 +9,8 @@ import { db } from '@/db/dexie';
 import { getAllProjects, getLocalProjectById, isProjectArchived } from '@/db/projects';
 import { upsertFile, getAllFiles } from '@/db/files';
 import { newListNoteText } from '@/fork/recordRebuild';
+import { actionNotice } from '@/fork/actionNotice';
+import { isNamedAfterList } from '@/fork/listNotes';
 
 export class ProjectSyncService {
 	app: App;
@@ -47,6 +49,11 @@ export class ProjectSyncService {
 				return false;
 			}
 
+			// Brainforest fork: lists this device didn't know yet may already be
+			// named by a note's property; adopt those notes before a second
+			// note is made for the list.
+			await this.plugin.recordRebuild?.adoptFetchedLists(projects.map(p => p.id));
+
 			for (const project of projects) {
 				await this.checkProjectRename(project.id, project.name, project)
 			}
@@ -60,6 +67,38 @@ export class ProjectSyncService {
 			new Notice(`error on save projects: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		return false;
+	}
+
+	/** Brainforest fork: list renames already asked about this session */
+	private askedRenames = new Set<string>();
+
+	/**
+	 * Brainforest fork: offer to rename a user's note after its list was
+	 * renamed in TickTick, with a button. Nothing is renamed without it.
+	 */
+	private askToRenameListNote(currentPath: string, newPath: string, oldName: string, newName: string): void {
+		const key = `${currentPath}->${newPath}`;
+		if (this.askedRenames.has(key)) return;
+		this.askedRenames.add(key);
+		log.info(`List "${oldName}" is now "${newName}" in TickTick. Its note ${currentPath} was not renamed; asking first.`);
+		actionNotice(
+			`TickTickSync: the list "${oldName}" is now called "${newName}" in TickTick. Its note "${currentPath}" was not renamed.`,
+			`Rename it to "${newPath}"`,
+			async () => {
+				const vaultFile = this.app.vault.getAbstractFileByPath(currentPath);
+				if (!(vaultFile instanceof TFile)) {
+					new Notice(`"${currentPath}" is no longer there; nothing renamed.`);
+					return;
+				}
+				if (this.app.vault.getAbstractFileByPath(newPath)) {
+					new Notice(`"${newPath}" already exists; nothing renamed.`);
+					return;
+				}
+				// the user's note: links to it are updated too
+				await this.app.fileManager.renameFile(vaultFile, newPath);
+				await this.plugin.fileMetadataService.updateFilePath(currentPath, newPath);
+			},
+		);
 	}
 
 	async checkProjectRename(ttProjectId: string, ttProjectName: string, ttProject?: IProject): Promise<void> {
@@ -201,6 +240,15 @@ export class ProjectSyncService {
 			}
 
 			log.debug(`Renaming project file from ${currentFilePath} to ${newFilePath}`);
+
+			// Brainforest fork: a note that is the list's note only through its
+			// own property, and isn't named after the list, is the user's note:
+			// it is renamed only when the user says so.
+			const currentRecord = files.find(f => f.path === currentFilePath);
+			if (currentFilePath !== newFilePath && currentRecord?.defaultFromProperty && !isNamedAfterList(currentFilePath, project.name)) {
+				this.askToRenameListNote(currentFilePath, newFilePath, project.name, ttProjectName);
+				return;
+			}
 
 			if (currentFilePath !== newFilePath) {
 				const vaultFile = this.app.vault.getAbstractFileByPath(currentFilePath);

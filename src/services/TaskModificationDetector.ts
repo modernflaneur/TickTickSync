@@ -178,6 +178,14 @@ export class TaskModificationDetector {
 			return false;
 		}
 
+		// Brainforest fork: a note that became a list's note from its property
+		// while it held tasks not in TickTick yet waits for the user's go
+		// (a Notice with a button) before those are sent.
+		if (await this.plugin.recordRebuild?.holdsNewTasks(file_path)) {
+			log.debug(`Not sending the new tasks of ${file_path} yet: they wait for the user.`);
+			return false;
+		}
+
 		// Ensure file is registered in metadata before scanning
 		await this.plugin.fileMetadataService?.getFileMetadata(file_path);
 

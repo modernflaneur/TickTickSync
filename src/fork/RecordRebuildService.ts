@@ -10,7 +10,8 @@ import { db } from '@/db/dexie';
 import { getSettings } from '@/settings';
 import { doWithLock } from '@/utils/locks';
 import log from '@/utils/logger';
-import { LIST_PROPERTY, listChanged, planDefaults, planRecordRebuild, planSummary, readNote, VaultTaskIndex, type DefaultChange, type RebuildPlan } from './recordRebuild';
+import { LIST_PROPERTY, listChanged, planDefaults, planRecordRebuild, planSummary, readNote, unsyncedIn, VaultTaskIndex, type DefaultChange, type RebuildPlan } from './recordRebuild';
+import { actionNotice } from './actionNotice';
 
 /** The same lock the synchronization uses, so the two never overlap. */
 const LOCK_TASKS = 'LOCK_TASKS';
@@ -44,21 +45,62 @@ export class RecordRebuildService {
 		return file instanceof TFile && file.extension === 'md';
 	}
 
-	/** Read every note once and index the task ids it holds. */
+	/** true while scanVault() reads the notes */
+	private scanning = false;
+	/** notes changed or renamed while the scan ran: read again before it ends */
+	private readonly changedInScan = new Set<string>();
+	/** notes that could not be read in the last scan */
+	unreadable: string[] = [];
+
+	/** Read one note into the index. False when it exists but can't be read. */
+	private async readInto(path: string): Promise<boolean> {
+		const file = this.app.vault.getAbstractFileByPath(path);
+		if (!this.isNote(file) || this.isIgnored(path)) {
+			this.index.remove(path);
+			return true; // gone (or not a note any more): nothing to read
+		}
+		try {
+			this.index.set(path, readNote(await this.app.vault.cachedRead(file)));
+			return true;
+		} catch (error) {
+			log.warn(`Record rebuild: could not read ${path}`, error instanceof Error ? error.message : String(error));
+			return false;
+		}
+	}
+
+	/**
+	 * Read every note once and index the task ids it holds. The index counts
+	 * as complete only when every note was read: a note that can't be read
+	 * (after a second try) leaves it incomplete, and then nothing relies on it.
+	 * Notes changed while the scan runs are read again before it ends.
+	 */
 	async scanVault(): Promise<void> {
 		this.index.clear();
-		let read = 0;
-		for (const file of this.app.vault.getMarkdownFiles()) {
-			if (this.isIgnored(file.path)) continue;
-			try {
-				this.index.set(file.path, readNote(await this.app.vault.cachedRead(file)));
-			} catch (error) {
-				log.warn(`Record rebuild: could not read ${file.path}`, error);
+		this.changedInScan.clear();
+		this.scanning = true;
+		const failed = new Set<string>();
+		try {
+			let read = 0;
+			for (const file of this.app.vault.getMarkdownFiles()) {
+				if (this.isIgnored(file.path)) continue;
+				if (!(await this.readInto(file.path))) failed.add(file.path);
+				// let the interface breathe on large vaults
+				if (++read % 250 === 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 			}
-			// let the interface breathe on large vaults
-			if (++read % 250 === 0) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+			for (let pass = 0; pass < 5 && (this.changedInScan.size > 0 || failed.size > 0); pass++) {
+				const again = new Set([...this.changedInScan, ...failed]);
+				this.changedInScan.clear();
+				failed.clear();
+				for (const path of again) if (!(await this.readInto(path))) failed.add(path);
+			}
+		} finally {
+			this.scanning = false;
 		}
-		this.index.complete = true;
+		// still changing after five passes: those notes are read again by their change events
+		for (const path of this.changedInScan) failed.add(path);
+		this.changedInScan.clear();
+		this.unreadable = [...failed].sort();
+		this.index.complete = failed.size === 0;
 	}
 
 	private eventsRegistered = false;
@@ -68,7 +110,12 @@ export class RecordRebuildService {
 		if (this.eventsRegistered) return;
 		this.eventsRegistered = true;
 		this.plugin.registerEvent(this.app.metadataCache.on('changed', (file, data) => {
-			if (!this.index.complete || !this.isNote(file)) return;
+			if (!this.isNote(file)) return;
+			if (this.scanning) {
+				this.changedInScan.add(file.path);
+				return;
+			}
+			if (!this.index.complete) return;
 			const before = this.index.facts(file.path);
 			if (this.isIgnored(file.path)) this.index.remove(file.path);
 			else this.index.set(file.path, readNote(data));
@@ -80,6 +127,7 @@ export class RecordRebuildService {
 			this.scheduleClear(file.path);
 		}));
 		this.plugin.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+			if (this.scanning) this.changedInScan.add(file.path);
 			this.index.rename(oldPath, file.path);
 			if (this.isIgnored(file.path)) this.index.remove(file.path);
 			this.scheduleClear(oldPath);
@@ -106,8 +154,19 @@ export class RecordRebuildService {
 		return await doWithLock(LOCK_TASKS, async () => {
 			const started = performance.now();
 			await this.scanVault();
+			if (!this.index.complete) {
+				// never guess: with a note unread, the record is left as it was
+				// and the plugin behaves as the original until the next try
+				this.ran = false;
+				log.warn(`Record rebuild: ${this.unreadable.length} note(s) could not be read (${this.unreadable.join(', ')}). The record was left as it was; it is tried again at the next sync.`);
+				if (!this.reported.has('unreadable')) {
+					this.reported.add('unreadable');
+					new Notice(`TickTickSync: ${this.unreadable.length} note(s) could not be read, so this device's task record was left as it was. It is tried again at the next sync. Details are in the developer console.`, 15000);
+				}
+				return emptyPlan();
+			}
 			const tasks = (await db.tasks.toArray()).map((lt) => ({ localId: lt.localId, taskId: lt.taskId, file: lt.file ?? '', deleted: !!lt.deleted }));
-			const files = (await db.files.toArray()).map((f) => ({ path: f.path, defaultProjectId: f.defaultProjectId, defaultFromProperty: f.defaultFromProperty }));
+			const files = (await db.files.toArray()).map((f) => ({ path: f.path, defaultProjectId: f.defaultProjectId, defaultFromProperty: f.defaultFromProperty, heldNewTasks: f.heldNewTasks }));
 			const gone = await this.goneNotes([...tasks.map((t) => t.file), ...files.map((f) => f.path)]);
 			const plan = planRecordRebuild({
 				tasks,
@@ -115,9 +174,11 @@ export class RecordRebuildService {
 				index: this.index,
 				exists: (path) => !gone.has(path),
 				knownLists: await this.knownLists(),
+				fullVaultSync: !!getSettings().enableFullVaultSync,
 			});
 			await this.apply(plan);
 			this.report(plan);
+			await this.reportHeld();
 			log.info(`Record rebuild: ${planSummary(plan)} (${Math.round(performance.now() - started)} ms)`);
 			return plan;
 		});
@@ -151,12 +212,69 @@ export class RecordRebuildService {
 		return ids;
 	}
 
-	/** Set or clear default notes, each only if its entry hasn't changed since it was read. */
+	/**
+	 * Set or clear default notes, each only if its entry hasn't changed since
+	 * it was read. A note that becomes a list's note while it holds task lines
+	 * not in TickTick yet is marked to hold them (heldNewTasks).
+	 */
 	private async applyDefaults(changes: DefaultChange[]): Promise<void> {
 		for (const d of changes) {
 			const row = await db.files.get(d.path);
 			if ((row?.defaultProjectId ?? undefined) !== (d.was ?? undefined)) continue;
-			await db.files.put({ ...row, path: d.path, defaultProjectId: d.list, defaultFromProperty: d.fromProperty });
+			const keepHold = !!d.list && row?.defaultProjectId === d.list && !!row?.heldNewTasks;
+			await db.files.put({ ...row, path: d.path, defaultProjectId: d.list, defaultFromProperty: d.fromProperty, heldNewTasks: (!!d.hold || keepHold) || undefined });
+		}
+	}
+
+	/**
+	 * True when the note's new task lines wait for the user: the synchronization
+	 * then doesn't send them to TickTick.
+	 */
+	async holdsNewTasks(path: string | undefined): Promise<boolean> {
+		if (!db || !path) return false;
+		return (await db.files.get(path))?.heldNewTasks === true;
+	}
+
+	/**
+	 * The user's go for a held note: its new task lines are sent at the next
+	 * synchronization. Returns false when the note wasn't held.
+	 */
+	async sendHeldTasks(path: string): Promise<boolean> {
+		if (!db) return false;
+		const row = await db.files.get(path);
+		if (!row?.heldNewTasks) return false;
+		await db.files.put({ ...row, heldNewTasks: undefined });
+		this.reported.delete(`held:${path}`);
+		log.info(`${path}: its new tasks are sent to TickTick at the next sync, as asked.`);
+		return true;
+	}
+
+	/**
+	 * A Notice with a button for each held note that still has task lines not
+	 * in TickTick, once per session. A held note with none left is let go.
+	 */
+	private async reportHeld(): Promise<void> {
+		if (!this.index.complete) return;
+		const full = !!getSettings().enableFullVaultSync;
+		for (const row of await db.files.toArray()) {
+			if (!row.heldNewTasks) continue;
+			const waiting = unsyncedIn(this.index.facts(row.path), full);
+			if (waiting === 0) {
+				if (this.isNote(this.app.vault.getAbstractFileByPath(row.path))) await db.files.put({ ...row, heldNewTasks: undefined });
+				continue;
+			}
+			const key = `held:${row.path}`;
+			if (this.reported.has(key)) continue;
+			this.reported.add(key);
+			const list = row.defaultProjectId ? (await db.projects.get(row.defaultProjectId))?.project?.name ?? row.defaultProjectId : 'its list';
+			log.info(`${row.path} became the note of list ${list} from its ${LIST_PROPERTY} property and holds ${waiting} task(s) not in TickTick yet. They wait for the user.`);
+			actionNotice(
+				`TickTickSync: "${row.path}" is now the note of list "${list}" (from its ${LIST_PROPERTY} property). It has ${waiting} task(s) that are not in TickTick yet. Nothing is sent until you choose.`,
+				'Send them to TickTick',
+				async () => {
+					if (await this.sendHeldTasks(row.path)) new Notice(`They are sent at the next sync.`);
+				},
+			);
 		}
 	}
 
@@ -233,22 +351,44 @@ export class RecordRebuildService {
 	 */
 	async followListProperties(): Promise<void> {
 		if (!db || !this.index.complete) return;
-		await doWithLock(LOCK_TASKS, async () => {
-			const files = await db.files.toArray();
-			const taskFiles = (await db.tasks.toArray()).map((t) => t.file ?? '');
-			const plan = planDefaults({
-				files,
-				index: this.index,
-				exists: (path) => this.isNote(this.app.vault.getAbstractFileByPath(path)),
-				knownLists: await this.knownLists(),
-				taskFiles,
-			});
-			if (plan.defaults.length > 0) {
-				await db.transaction('rw', db.files, async () => this.applyDefaults(plan.defaults));
-				for (const d of plan.defaults) log.info(`${d.path} ${d.list ? `is now the default note of list ${d.list}` : 'is no longer a default note'}, from its ${LIST_PROPERTY} property`);
-			}
-			this.report(plan);
+		await doWithLock(LOCK_TASKS, async () => this.follow());
+	}
+
+	/** followListProperties without the lock; `alsoKnown` are list ids just fetched from TickTick. */
+	private async follow(alsoKnown: Iterable<string> = []): Promise<void> {
+		if (!db || !this.index.complete) return;
+		const files = await db.files.toArray();
+		const taskFiles = (await db.tasks.toArray()).map((t) => t.file ?? '');
+		const knownLists = await this.knownLists();
+		for (const id of alsoKnown) if (id) knownLists.add(id);
+		const plan = planDefaults({
+			files,
+			index: this.index,
+			exists: (path) => this.isNote(this.app.vault.getAbstractFileByPath(path)),
+			knownLists,
+			taskFiles,
+			fullVaultSync: !!getSettings().enableFullVaultSync,
 		});
+		if (plan.defaults.length > 0) {
+			await db.transaction('rw', db.files, async () => this.applyDefaults(plan.defaults));
+			for (const d of plan.defaults) log.info(`${d.path} ${d.list ? `is now the default note of list ${d.list}` : 'is no longer a default note'}, from its ${LIST_PROPERTY} property`);
+		}
+		this.report(plan);
+		await this.reportHeld();
+	}
+
+	/**
+	 * The lists were just fetched from TickTick, before the plugin creates a
+	 * note for each list that has none. A list this device didn't know yet (on
+	 * a fresh device, all of them) may already be named by a note's property:
+	 * that note becomes its note first, so no second note is made for it.
+	 * Called inside the synchronization's lock, so it takes none itself.
+	 */
+	async adoptFetchedLists(listIds: string[]): Promise<void> {
+		if (!db || !this.index.complete) return;
+		const known = await this.knownLists();
+		if (listIds.every((id) => !id || known.has(id))) return;
+		await this.follow(listIds);
 	}
 
 	private followSoon?: number;
@@ -274,7 +414,8 @@ export class RecordRebuildService {
 		});
 		if (db) {
 			const row = await db.files.get(path);
-			await db.files.put({ ...row, path, defaultProjectId: listId || undefined, defaultFromProperty: !!listId });
+			// the user chose this note's list here: nothing is held for it
+			await db.files.put({ ...row, path, defaultProjectId: listId || undefined, defaultFromProperty: !!listId, heldNewTasks: undefined });
 		}
 	}
 
@@ -307,16 +448,29 @@ export class RecordRebuildService {
 		return { write, skipped };
 	}
 
-	/** Write the property on each note listPropertiesToWrite() names. Returns how many were written. */
-	async writeListPropertiesFromRecord(): Promise<number> {
-		const { write, skipped } = await this.listPropertiesToWrite();
-		for (const line of skipped) log.warn(`Write list properties: skipped ${line}`);
-		let n = 0;
-		for (const w of write) {
-			await this.writeListProperty(w.path, w.list);
-			n++;
+	/**
+	 * Write the property on the notes the user confirmed (the list shown in the
+	 * dialog). Each is checked again just before it is written: a note whose
+	 * entry changed while the dialog was open (it is no longer the list's only
+	 * default note here, or its property now says something) is skipped, and
+	 * nothing is written to a note that wasn't shown. Returns how many were
+	 * written and what was skipped.
+	 */
+	async writeListPropertiesFromRecord(confirmed: { path: string; list: string }[]): Promise<{ written: number; skipped: string[] }> {
+		const skipped: string[] = [];
+		let written = 0;
+		for (const w of confirmed) {
+			const ok = await doWithLock(LOCK_TASKS, async () => {
+				const now = await this.listPropertiesToWrite();
+				if (!now.write.some((x) => x.path === w.path && x.list === w.list)) return false;
+				await this.writeListProperty(w.path, w.list);
+				return true;
+			});
+			if (ok) written++;
+			else skipped.push(`${w.path} (list ${w.list}) changed since the dialog opened`);
 		}
-		return n;
+		for (const line of skipped) log.warn(`Write list properties: skipped ${line}`);
+		return { written, skipped };
 	}
 
 	/**
@@ -339,4 +493,9 @@ export class RecordRebuildService {
 		}
 		return { kind: 'none' };
 	}
+}
+
+/** A plan that changes nothing. */
+function emptyPlan(): RebuildPlan {
+	return { repoint: [], keepFiles: [], dropFiles: [], defaults: [], clashes: [], left: [], counts: { tasks: 0, inStep: 0, lists: 0, listsInStep: 0 } };
 }

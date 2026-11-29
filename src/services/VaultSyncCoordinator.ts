@@ -229,6 +229,14 @@ export class VaultSyncCoordinator {
 	 * 2. File associated with the task's specific project (with folder structure if enabled)
 	 * 3. File associated with the default project
 	 */
+	/** Brainforest fork: the existing note a list's default comes from by its property, if any. */
+	private async noteNamedByProperty(projectId: string | undefined): Promise<string | undefined> {
+		if (!projectId) return undefined;
+		const rows = await db.files.toArray();
+		const row = rows.find(f => f.defaultProjectId === projectId && f.defaultFromProperty && this.app.vault.getAbstractFileByPath(f.path) instanceof TFile);
+		return row?.path;
+	}
+
 	private async determineTargetFile(
 		task: ITask,
 		cache: Map<string, string>
@@ -248,6 +256,14 @@ export class VaultSyncCoordinator {
 
 		if (cache.has(task.projectId)) {
 			return cache.get(task.projectId)!;
+		}
+
+		// Brainforest fork: a note whose own tickticksync-project property names
+		// the list is its note, also when project folders are on.
+		const named = await this.noteNamedByProperty(task.projectId);
+		if (named) {
+			cache.set(task.projectId, named);
+			return named;
 		}
 
 		// Use FolderSyncService if available (handles folder structure)

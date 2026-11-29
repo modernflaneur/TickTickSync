@@ -251,7 +251,7 @@ const note = (list: unknown, body = '') => `---\ntitle: Made-up\n${LIST_PROPERTY
 
 describe('reading the list property', () => {
 	it('reads the list id from the note properties', () => {
-		expect(readNote(note('list-1', line(A)))).toEqual({ ids: [A], list: 'list-1' });
+		expect(readNote(note('list-1', line(A)))).toEqual({ ids: [A], unsynced: 0, untagged: 0, list: 'list-1' });
 		expect(readNote(`---\n${LIST_PROPERTY}: list-2\n---\n`).list).toBe('list-2');
 		expect(readNote(`---\n${LIST_PROPERTY}: [list-3]\n---\n`).list).toBe('list-3');
 	});
@@ -259,8 +259,8 @@ describe('reading the list property', () => {
 	it('has no list without the property, or with an empty one', () => {
 		expect(readNote('no properties').list).toBeUndefined();
 		expect(readNote('---\ntitle: x\n---\n').list).toBeUndefined();
-		expect(readNote(`---\n${LIST_PROPERTY}:\n---\n`)).toEqual({ ids: [] });
-		expect(readNote(`---\n${LIST_PROPERTY}: ""\n---\n`)).toEqual({ ids: [] });
+		expect(readNote(`---\n${LIST_PROPERTY}:\n---\n`)).toEqual({ ids: [], unsynced: 0, untagged: 0 });
+		expect(readNote(`---\n${LIST_PROPERTY}: ""\n---\n`)).toEqual({ ids: [], unsynced: 0, untagged: 0 });
 		// a rule line later in the note is not a property block
 		expect(propertiesOf('text\n---\nmore')).toEqual({});
 	});

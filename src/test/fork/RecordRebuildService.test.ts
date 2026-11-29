@@ -267,7 +267,7 @@ describe('RecordRebuildService (on the real database, fake-indexeddb)', () => {
 			const { write, skipped } = await service.listPropertiesToWrite();
 			expect(write).toEqual([{ path: 'One.md', list: 'list-1' }]);
 			expect(skipped).toHaveLength(1);
-			expect(await service.writeListPropertiesFromRecord()).toBe(1);
+			expect(await service.writeListPropertiesFromRecord(write)).toEqual({ written: 1, skipped: [] });
 			expect(app.fileManager.processFrontMatter).toHaveBeenCalledTimes(1);
 		});
 	});

@@ -183,3 +183,9 @@
 	gap: 0.5em;
 	justify-content: flex-end;
 }
+
+/* Brainforest fork: the button in a notice that asks before acting */
+.tts-fork-notice-button {
+	display: block;
+	margin-top: 0.5em;
+}

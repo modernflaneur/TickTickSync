@@ -68,6 +68,10 @@ export type LocalFile = {
 	// `tickticksync-project` property (which vault sync carries), not only
 	// from this device's database.
 	defaultFromProperty?: boolean;
+	// Brainforest fork: the note became a list's note from its property while
+	// it held task lines not yet in TickTick. Those wait for the user (a
+	// Notice with a button) instead of being sent by the automatic sync.
+	heldNewTasks?: boolean;
 };
 
 export type LocalTag = {
