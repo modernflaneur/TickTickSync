@@ -113,6 +113,19 @@ export class VaultSyncCoordinator {
 						}
 					}
 				}
+				// Brainforest fork: a task with no usable record that is already
+				// in a note (for example, written there on another device) stays
+				// in that note instead of being written into a second one. When
+				// it is in two or more notes, it is not written again at all.
+				const recordPointsAtANote = !!lt.file && this.app.vault.getAbstractFileByPath(lt.file) instanceof TFile;
+				if (!targetFile && !recordPointsAtANote && this.plugin.recordRebuild) {
+					const known = this.plugin.recordRebuild.noteFor(task.id || lt.taskId);
+					if (known.kind === 'one') {
+						targetFile = known.path;
+					} else if (known.kind === 'clash') {
+						continue;
+					}
+				}
 				if (!targetFile) {
 					targetFile = await this.determineTargetFile(task, projectIdToFilepathCache);
 				}

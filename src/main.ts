@@ -39,6 +39,7 @@ import type { DeviceInfo } from '@/db/schema';
 
 //Brainforest fork
 import { originalDataPath, originalIsEnabled, settingsFromOriginal } from '@/fork/identity';
+import { RecordRebuildService } from '@/fork/RecordRebuildService';
 
 //NEW: Repository layer
 import { FileMetadataService } from '@/repositories/FileMetadataService';
@@ -67,6 +68,8 @@ export default class TickTickSync extends Plugin {
 	readonly fileMetadataService: FileMetadataService = new FileMetadataService();
 	readonly dateMan: DateMan = new DateMan();
 	readonly tagService: TagService = new TagService();
+	// Brainforest fork: the task-to-note record follows the vault
+	readonly recordRebuild: RecordRebuildService = new RecordRebuildService(this.app, this);
 
 	readonly lastLines: Map<string, number> = new Map(); //lastLine object {path:line} is saved in lastLines map
 
@@ -302,6 +305,12 @@ export default class TickTickSync extends Plugin {
 		// Load Dexie first as it's the source of truth
 		await initDB();
 
+		// Brainforest fork: before anything reads the record, bring it in line
+		// with the notes on this device (the record is per device; the notes are
+		// shared by vault sync). Changes the record only, never a note.
+		this.recordRebuild.registerEvents();
+		await this.recordRebuild.ensureRun();
+
 		//NEW: Initialize repositories
 		this.taskRepository = new TaskRepository();
 		this.fileTaskQueries = new FileTaskQueries();
@@ -486,6 +495,8 @@ export default class TickTickSync extends Plugin {
 		await this.waitForObsidianSync();
 
 		try {
+			// Brainforest fork: once per session, in case start-up did not get to it
+			await this.recordRebuild.ensureRun();
 			await this.service.synchronization(fullSync);
 			await this.autoCleanupDeletedTasks();
 		} catch (error) {
