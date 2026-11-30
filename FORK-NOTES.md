@@ -181,3 +181,5 @@ His comment: "You can also consider if there are other improvements (considering
 7. **Let "Set default project" offer a list whose only default note here is an empty copy.** Reason: today the modal hides any list that already has a default note on this device, so a project note can't be chosen while TickTickSync's own empty copy exists.
 8. **A tick from Brainforest's task list through the Tasks plugin, kept in step.** Before Brainforest ticks synced lines from its pages, test that TickTickSync accepts the Tasks plugin's done date on a synced line (the typefold plan says to test this first). If it doesn't, the fork is the place to fix it.
 9. **Offer the three changes upstream** as a pull request (his rule of 28 November: contribute upstream). Posting is his call.
+
+- **Settings tab while the original is on** (30 November): the fork still stops while the original TickTickSync is switched on, but it now keeps a small settings tab that says it is paused and how to switch over, instead of showing no settings at all. `src/fork/pausedTab.ts`, text in `src/fork/identity.ts`, test `src/test/fork/pausedTab.test.ts`.

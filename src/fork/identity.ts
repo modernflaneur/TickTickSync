@@ -130,3 +130,15 @@ export class StandDown {
 		return on;
 	}
 }
+
+/**
+ * Brainforest fork: what the settings tab says while the original plugin is
+ * switched on. The full settings stay hidden then (both plugins share one
+ * database), but the tab itself is always there, so the user can see why.
+ */
+export const PAUSED_TITLE = 'Paused: the original TickTickSync is switched on';
+export const PAUSED_STEPS = [
+	'This plugin and the original share one task record, so only one of them may run.',
+	'To use this one: open Community plugins, switch the original TickTickSync off (don\'t uninstall it), then switch this plugin off and on again.',
+	'Its settings, including the TickTick sign-in, then appear here.',
+];

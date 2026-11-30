@@ -38,6 +38,7 @@ import { migrateFromDataJson } from '@/db/migrations';
 import type { DeviceInfo } from '@/db/schema';
 
 //Brainforest fork
+import { PausedSettingTab } from '@/fork/pausedTab';
 import { FirstLoadCopy, originalDataPath, originalIsEnabled, settingsFromOriginal, StandDown } from '@/fork/identity';
 import { RecordRebuildService } from '@/fork/RecordRebuildService';
 
@@ -660,6 +661,8 @@ export default class TickTickSync extends Plugin {
 		if (originalIsEnabled(this.manifest.id, enabledPlugins)) {
 			log.warn('The original TickTickSync is switched on. This fork stays idle until it is switched off.');
 			new Notice('TickTickSync (Brainforest) is not running: switch off the original TickTickSync plugin first, then reload.', 0);
+			// Brainforest fork: keep a settings tab, so the user can see why it is paused.
+			this.addSettingTab(new PausedSettingTab(this.app, this));
 			return;
 		}
 		// This adds a settings tab so the user can configure various aspects of the plugin
