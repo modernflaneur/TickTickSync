@@ -223,7 +223,8 @@ export class TaskModificationDetector {
 		lineText: string,
 		lineNumber: number | undefined,
 		fileMap: NewFileMap,
-		pendingDeletions?: PendingTickTickDeletion[]
+		pendingDeletions?: PendingTickTickDeletion[],
+		fromScan = false
 	): Promise<boolean> {
 		// Only process full tasks here.  taskParser.isTaskItem handles item
 		// identification; note-level content is skipped entirely.
@@ -346,6 +347,23 @@ export class TaskModificationDetector {
 		// TaskParser.preserveTickTickTag).
 		this.plugin.taskParser?.preserveTickTickTag(lineTask, savedTask);
 
+		// Brainforest fork: TickTick's "done" wins over an old unticked line.
+		// A whole-note scan is not an edit, so a line that still shows a task
+		// as open while TickTick has it done is stale (the note missed the
+		// completion), not a request to reopen it. Nothing from that line is
+		// sent (status, dates or text); the line is marked for rewrite from
+		// TickTick at the next vault sync. Reopening still works by clicking
+		// the box or editing the line (those paths don't come through here
+		// with fromScan).
+		if (fromScan && lineTask && lineTask.status === 0 && savedTask.status !== undefined && savedTask.status !== 0) {
+			log.warn(`Not reopening task ${taskId} from an old unticked line in ${filepath}: TickTick has it done. The line will be rewritten from TickTick.`);
+			if (localTaskRecord?.localId && localTaskRecord.file === filepath) {
+				const { db } = await import('@/db/dexie');
+				await db.tasks.update(localTaskRecord.localId, { lastVaultSync: 0 });
+			}
+			return false;
+		}
+
 		// Ensure task has required fields
 		if (!savedTask.dateHolder) {
 			this.plugin.dateMan?.addDateHolderToTask(savedTask, undefined);
@@ -383,7 +401,7 @@ export class TaskModificationDetector {
 			const line = lines[i];
 			if (this.plugin.taskParser?.isMarkdownTask(line)) {
 				try {
-					await this.checkLineForModifications(filepath, line, i, fileMap, pendingDeletions);
+					await this.checkLineForModifications(filepath, line, i, fileMap, pendingDeletions, true);
 				} catch (error) {
 					log.error('Error checking task modification:', error);
 				}
