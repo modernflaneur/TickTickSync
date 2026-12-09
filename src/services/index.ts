@@ -509,7 +509,7 @@ export class TickTickService {
 
 		log.debug(`Checking database for ${markdownFiles.length} markdown files and ${dbFiles.length} DB entries.`);
 
-		const tasksToDelete: { filepath: string, taskId: string, title: string }[] = [];
+		const tasksToDelete: { filepath: string, taskId: string, title: string, task?: ITask }[] = [];
 		const tasksToResolve: { filepath: string, taskId: string, title: string, projectId: string, task: ITask, inFile: boolean }[] = [];
 		const deletedFiles: string[] = [];
 		const allLocalIds = new Set<string>();
@@ -677,7 +677,7 @@ export class TickTickService {
 						} else if (tickTickTask && tickTickTask.deleted === 1) {
 							// Deleted on TickTick too
 							log.debug(`[checkDB] DELETE task ${taskId} — also deleted in TickTick (title="${tickTickTask.title}")`);
-							tasksToDelete.push({ filepath, taskId: taskId, title: tickTickTask.title || taskId });
+							tasksToDelete.push({ filepath, taskId, title: tickTickTask.title || taskId, task: taskObject ?? tickTickTask });
 							continue;
 						}
 						// tickTickTask was null/undefined — can't confirm with API
@@ -685,7 +685,7 @@ export class TickTickService {
 					} catch (error) {
 						if (error instanceof Error && error.message?.includes('404')) {
 							log.debug(`[checkDB] DELETE task ${taskId} — 404 from TickTick API (task not found)`);
-							tasksToDelete.push({ filepath, taskId: taskId, title: taskId });
+							tasksToDelete.push({ filepath, taskId, title: taskObject?.title || taskId, task: taskObject });
 							continue;
 						}
 						log.error(`[checkDB] Error loading task ${taskId} from API:`, error);
@@ -694,7 +694,7 @@ export class TickTickService {
 					// If locally marked as deleted, proceed with deletion
 					if (localTask?.deleted === true || taskObject?.deleted === 1) {
 						log.debug(`[checkDB] DELETE task ${taskId} — API returned null, but locally marked as deleted`);
-						tasksToDelete.push({ filepath, taskId: taskId, title: taskObject?.title || taskId });
+						tasksToDelete.push({ filepath, taskId, title: taskObject?.title || taskId, task: taskObject });
 						continue;
 					}
 					// Otherwise silently skip (can't verify status with TickTick)
@@ -849,7 +849,8 @@ export class TickTickService {
 			log.debug(`[checkDB] Showing TaskDeletionModal for ${tasksToDelete.length} tasks: ${tasksToDelete.map(t => `${t.taskId} (${t.title})`).join(', ')}`);
 			const items = tasksToDelete.map(t => ({
 				title: this.plugin.taskParser.stripOBSUrl(t.title),
-				filePath: t.filepath
+				filePath: t.filepath,
+				task: t.task
 			}));
 			const modal = new TaskDeletionModal(this.plugin.app, items, 'they are deleted in TickTick or marked as deleted in the database.', (result) => { });
 			const confirmed = await modal.showModal();
@@ -1067,7 +1068,8 @@ export class TickTickService {
 			if (pendingTickTickDeletions.length > 0) {
 				const items: DeletionItem[] = pendingTickTickDeletions.map(d => ({
 					title: this.plugin.taskParser.stripOBSUrl(d.lineTask.title),
-					filePath: d.filepath
+					filePath: d.filepath,
+					task: d.lineTask
 				}));
 				const modal = new TaskDeletionModal(this.plugin.app, items, 'task(s) not found on TickTick', () => { });
 				const confirmed = await modal.showModal();

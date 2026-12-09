@@ -11,6 +11,7 @@ import { getAllFiles, getFile } from "@/db/files";
 import type { LocalTask } from "@/db/schema";
 import log from "@/utils/logger";
 import { getSettings } from '@/settings';
+import type { DeletionItem } from '@/modals/TaskDeletionModal';
 
 export class FileTaskQueries {
 	/**
@@ -269,16 +270,17 @@ export class FileTaskQueries {
 	/**
 	 * Get items for deletion confirmation modal
 	 */
-	async getDeletionItems(taskIds: string[]): Promise<Array<{ title: string; filePath: string }>> {
+	async getDeletionItems(taskIds: string[]): Promise<DeletionItem[]> {
 		try {
-			const items: Array<{ title: string; filePath: string }> = [];
+			const items: DeletionItem[] = [];
 
 			for (const taskId of taskIds) {
 				const localTask = await db.tasks.where("taskId").equals(taskId).first();
 				if (localTask) {
 					items.push({
 						title: localTask.task.title || taskId,
-						filePath: localTask.file || "Unknown"
+						filePath: localTask.file || "Unknown",
+						task: localTask.task
 					});
 				}
 			}
