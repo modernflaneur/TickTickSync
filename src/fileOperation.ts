@@ -332,7 +332,8 @@ export class FileOperation {
 		if (bConfirmDialog) {
 			const items: DeletionItem[] = tasks.map(t => ({
 				title: this.plugin.taskParser.stripOBSUrl(t.title),
-				filePath: filePath.path
+				filePath: filePath.path,
+				task: t
 			}));
 			const bConfirm = await this.confirmDeletion(items);
 			if (!bConfirm) {

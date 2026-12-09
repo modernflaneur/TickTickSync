@@ -6,6 +6,7 @@
 import { db } from "@/db/dexie";
 import { getAllFiles, getFile, upsertFile, deleteFile, pickDefaultFile } from "@/db/files";
 import type { ITask } from "@/api/types/Task";
+import { FileTaskQueries } from '@/repositories/FileTaskQueries';
 import log from "@/utils/logger";
 
 export interface FileMetadata {
@@ -285,24 +286,7 @@ export class FileMetadataService {
 	/**
 	 * Get items for deletion confirmation
 	 */
-	async getDeletionItems(taskIds: string[]): Promise<Array<{ title: string; filePath: string }>> {
-		try {
-			const items: Array<{ title: string; filePath: string }> = [];
-
-			for (const taskId of taskIds) {
-				const localTask = await db.tasks.where("taskId").equals(taskId).first();
-				if (localTask) {
-					items.push({
-						title: localTask.task.title || taskId,
-						filePath: localTask.file || "Unknown"
-					});
-				}
-			}
-
-			return items;
-		} catch (error) {
-			log.error("Error getting deletion items:", error);
-			return [];
-		}
+	async getDeletionItems(taskIds: string[]) {
+		return new FileTaskQueries().getDeletionItems(taskIds);
 	}
 }
