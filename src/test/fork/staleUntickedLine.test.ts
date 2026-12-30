@@ -13,20 +13,22 @@ vi.mock('@/db/files', () => ({ getFile: vi.fn(async () => undefined) }));
 const NOTE = 'Lists/Next Actions.md';
 const LINE = '- [ ] Arrange vaccine #ticktick %%[ticktick_id:: task-1]%% 📅 2026-11-09';
 
-function makeDetector(savedStatus: number, recordFile = NOTE) {
-	const api = { OpenTask: vi.fn(), CloseTask: vi.fn(), updateTask: vi.fn(), moveTaskProject: vi.fn() };
+const DATED_LINE = '- [ ] Arrange vaccine #ticktick %%[ticktick_id:: task-1]%% ✅ 2026-11-09';
+
+function makeDetector(savedStatus: number, recordFile = NOTE, lineStatus = 0) {
+	const api = { OpenTask: vi.fn(), AbandonTask: vi.fn(), CloseTask: vi.fn(), updateTask: vi.fn(), moveTaskProject: vi.fn() };
 	const repo = {
 		loadLocalTaskById: vi.fn().mockResolvedValue({
 			localId: 'tt:task-1', taskId: 'task-1', file: recordFile,
 			task: { id: 'task-1', title: 'Arrange vaccine', projectId: 'p1', status: savedStatus, lineHash: 'old-hash', dateHolder: {} },
 		}),
-		upsertTask: vi.fn(), reopenTask: vi.fn(), closeTask: vi.fn(),
+		upsertTask: vi.fn(), reopenTask: vi.fn(), closeTask: vi.fn(), abandonTask: vi.fn(),
 	};
 	const plugin = {
 		taskParser: {
 			hasTickTickId: () => true, hasTickTickTag: () => true, getTickTickId: () => 'task-1',
 			isMarkdownTask: () => true, getLineHash: async () => 'new-hash', preserveTickTickTag: vi.fn(),
-			convertLineToTask: vi.fn(async () => ({ id: 'task-1', title: 'Arrange vaccine', projectId: 'p1', status: 0 })),
+			convertLineToTask: vi.fn(async () => ({ id: 'task-1', title: 'Arrange vaccine', projectId: 'p1', status: lineStatus })),
 			isTitleChanged: () => false, isTagsChanged: () => false, isParentIdChanged: () => false,
 			isStatusChanged: (a: { status: number }, b: { status: number }) => a.status !== b.status,
 			areItemsChanged: () => false, areRemindersChanged: () => false,
@@ -34,17 +36,17 @@ function makeDetector(savedStatus: number, recordFile = NOTE) {
 		dateMan: { areDatesChanged: () => false },
 		taskRepository: repo,
 		tickTickRestAPI: api,
-		fileMetadataService: { getFilepathForTask: vi.fn(async () => recordFile) },
+		fileTaskQueries: { getFilepathForTask: vi.fn(async () => recordFile) },
 	};
 	const detector = new TaskModificationDetector({} as never, plugin as unknown as TickTickSync);
 	return { detector, api, repo };
 }
 
-function check(detector: TaskModificationDetector, fromScan: boolean) {
-	const fileMap = { getTaskRecord: () => ({ task: 'Arrange vaccine', taskLines: [LINE] }) };
+function check(detector: TaskModificationDetector, fromScan: boolean, line = LINE) {
+	const fileMap = { getTaskRecord: () => ({ task: 'Arrange vaccine', taskLines: [line] }) };
 	return (detector as unknown as {
 		checkLineForModifications(fp: string, l: string, n: number, fm: unknown, pd?: unknown, fromScan?: boolean): Promise<boolean>;
-	}).checkLineForModifications(NOTE, LINE, 0, fileMap, undefined, fromScan);
+	}).checkLineForModifications(NOTE, line, 0, fileMap, undefined, fromScan);
 }
 
 describe('stale unticked line vs a task TickTick has done', () => {
@@ -78,5 +80,21 @@ describe('stale unticked line vs a task TickTick has done', () => {
 		await check(detector, true);
 		expect(api.OpenTask).not.toHaveBeenCalled();
 		expect(dbUpdate).not.toHaveBeenCalled();
+	});
+
+	// 2.0.17 and later read an unticked box with a done date as "won't do".
+	it.each([['done', 2], ['open', 0]])('a scan never marks a task TickTick has %s as won\'t do because its unticked line has a done date', async (_name, saved) => {
+		const { detector, api, repo } = makeDetector(saved as number, NOTE, -1);
+		expect(await check(detector, true, DATED_LINE)).toBe(false);
+		expect(api.AbandonTask).not.toHaveBeenCalled();
+		expect(api.updateTask).not.toHaveBeenCalled();
+		expect(repo.abandonTask).not.toHaveBeenCalled();
+		expect(dbUpdate).toHaveBeenCalledWith('tt:task-1', { lastVaultSync: 0 });
+	});
+
+	it('a box the user marked [-] is still sent as won\'t do by a scan', async () => {
+		const { detector, api } = makeDetector(0, NOTE, -1);
+		await check(detector, true, LINE.replace('[ ]', '[-]'));
+		expect(api.AbandonTask).toHaveBeenCalledWith('task-1', 'p1');
 	});
 });

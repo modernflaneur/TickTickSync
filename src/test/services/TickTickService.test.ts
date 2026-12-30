@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { TFile } from 'obsidian';
 import { TickTickService } from '@/services/index';
 import { getSettings, getDefaultFolder } from '@/settings';
 import { getAllProjects } from '@/db/projects';
-import { getFile, upsertFile, deleteFile } from '@/db/files';
+import { getFile, upsertFile, deleteFile, deleteFileAndClearTasks } from '@/db/files';
 
 // Mock dependencies
 vi.mock('obsidian', () => ({
@@ -70,6 +71,9 @@ vi.mock('@/db/files', () => ({
 	getAllFiles: vi.fn().mockResolvedValue([]),
 	upsertFile: vi.fn(),
 	deleteFile: vi.fn(),
+	deleteFileAndClearTasks: vi.fn(),
+	updateFilePathAndTasks: vi.fn(),
+	getFilepathForProjectId: vi.fn(),
 }));
 
 vi.mock('@/db/projects', () => ({
@@ -80,6 +84,7 @@ vi.mock('@/db/projects', () => ({
 
 vi.mock('@/db/tasks', () => ({
 	loadTasksFromCache: vi.fn().mockResolvedValue([]),
+	clearTaskFromFile: vi.fn(),
 }));
 
 vi.mock('@/api/tick_singleton_factory', () => ({
@@ -115,6 +120,10 @@ describe('TickTickService', () => {
 	let service: TickTickService;
 	let mockPlugin: unknown;
 
+	const mockFilesToSync = (files: Record<string, unknown>) => {
+		(mockPlugin as { fileTaskQueries: { getAllFileMetadata: Mock } }).fileTaskQueries.getAllFileMetadata.mockResolvedValue(files);
+	};
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 
@@ -139,6 +148,8 @@ describe('TickTickService', () => {
 			fileTaskQueries: {
 				fileHasTasks: vi.fn(),
 				getTasksInFile: vi.fn().mockResolvedValue([]),
+				getAllFileMetadata: vi.fn().mockResolvedValue({}),
+				findDuplicateFileTasks: vi.fn().mockResolvedValue({ duplicates: {}, taskIds: {} }),
 			},
 			fileOperation: {
 				checkForDuplicates: vi.fn().mockResolvedValue(undefined),
@@ -161,11 +172,7 @@ describe('TickTickService', () => {
 			const filesToSync: Record<string, unknown> = {
 				'Projects/ProjectA.md': { defaultProjectId: 'proj-a' },
 			};
-			(mockPlugin as Record<string, unknown>).fileMetadataService = {
-				getAllFileMetadata: vi.fn().mockResolvedValue(filesToSync),
-				checkForDuplicates: vi.fn().mockResolvedValue({ duplicates: {} }),
-				deleteFileMetadata: vi.fn(),
-			};
+			mockFilesToSync(filesToSync);
 
 			await service.syncFiles(false);
 
@@ -185,11 +192,7 @@ describe('TickTickService', () => {
 				'Projects/ProjectB.md': { defaultProjectId: 'proj-b' },
 				'Projects/ProjectC.md': { defaultProjectId: 'proj-c' },
 			};
-			(mockPlugin as Record<string, unknown>).fileMetadataService = {
-				getAllFileMetadata: vi.fn().mockResolvedValue(filesToSync),
-				checkForDuplicates: vi.fn().mockResolvedValue({ duplicates: {} }),
-				deleteFileMetadata: vi.fn(),
-			};
+			mockFilesToSync(filesToSync);
 
 			// Track call order
 			const callOrder: string[] = [];
@@ -212,11 +215,7 @@ describe('TickTickService', () => {
 		});
 
 		it('should not call deletions if there are no files to sync', async () => {
-			(mockPlugin as Record<string, unknown>).fileMetadataService = {
-				getAllFileMetadata: vi.fn().mockResolvedValue({}),
-				checkForDuplicates: vi.fn().mockResolvedValue({ duplicates: {} }),
-				deleteFileMetadata: vi.fn(),
-			};
+			mockFilesToSync({});
 
 			await service.syncFiles(false);
 
@@ -227,11 +226,7 @@ describe('TickTickService', () => {
 			const filesToSync: Record<string, unknown> = {
 				'Projects/ProjectA.md': { defaultProjectId: 'proj-a' },
 			};
-			(mockPlugin as Record<string, unknown>).fileMetadataService = {
-				getAllFileMetadata: vi.fn().mockResolvedValue(filesToSync),
-				checkForDuplicates: vi.fn().mockResolvedValue({ duplicates: {} }),
-				deleteFileMetadata: vi.fn(),
-			};
+			mockFilesToSync(filesToSync);
 
 			// Make modifications throw
 			(mockPlugin as { taskModificationDetector: { checkFileForModifications: Mock } }).taskModificationDetector.checkFileForModifications = vi.fn().mockRejectedValue(new Error('mod error'));
@@ -247,11 +242,7 @@ describe('TickTickService', () => {
 				'Projects/ProjectA.md': { defaultProjectId: 'proj-a' },
 				'Projects/Deleted.md': { defaultProjectId: 'proj-b' },
 			};
-			(mockPlugin as Record<string, unknown>).fileMetadataService = {
-				getAllFileMetadata: vi.fn().mockResolvedValue(filesToSync),
-				checkForDuplicates: vi.fn().mockResolvedValue({ duplicates: {} }),
-				deleteFileMetadata: vi.fn(),
-			};
+			mockFilesToSync(filesToSync);
 			(mockPlugin as { app: { vault: { getAbstractFileByPath: Mock } } }).app.vault.getAbstractFileByPath = vi.fn((path: string) => {
 				return path === 'Projects/ProjectA.md' ? {} : null;
 			});
@@ -260,9 +251,8 @@ describe('TickTickService', () => {
 			await service.syncFiles(false);
 
 			expect(cleanupModalShowModal).toHaveBeenCalledTimes(1);
-			const fileMetadataService = (mockPlugin as { fileMetadataService: { deleteFileMetadata: Mock } }).fileMetadataService;
-			expect(fileMetadataService.deleteFileMetadata).toHaveBeenCalledWith('Projects/Deleted.md');
-			expect(fileMetadataService.deleteFileMetadata).not.toHaveBeenCalledWith('Projects/ProjectA.md');
+			expect(deleteFileAndClearTasks).toHaveBeenCalledWith('Projects/Deleted.md');
+			expect(deleteFileAndClearTasks).not.toHaveBeenCalledWith('Projects/ProjectA.md');
 		});
 
 		it('should present cleanup modal but not delete metadata when user declines', async () => {
@@ -270,11 +260,7 @@ describe('TickTickService', () => {
 				'Projects/ProjectA.md': { defaultProjectId: 'proj-a' },
 				'Projects/Deleted.md': { defaultProjectId: 'proj-b' },
 			};
-			(mockPlugin as Record<string, unknown>).fileMetadataService = {
-				getAllFileMetadata: vi.fn().mockResolvedValue(filesToSync),
-				checkForDuplicates: vi.fn().mockResolvedValue({ duplicates: {} }),
-				deleteFileMetadata: vi.fn(),
-			};
+			mockFilesToSync(filesToSync);
 			(mockPlugin as { app: { vault: { getAbstractFileByPath: Mock } } }).app.vault.getAbstractFileByPath = vi.fn((path: string) => {
 				return path === 'Projects/ProjectA.md' ? {} : null;
 			});
@@ -283,19 +269,14 @@ describe('TickTickService', () => {
 			await service.syncFiles(false);
 
 			expect(cleanupModalShowModal).toHaveBeenCalledTimes(1);
-			const fileMetadataService = (mockPlugin as { fileMetadataService: { deleteFileMetadata: Mock } }).fileMetadataService;
-			expect(fileMetadataService.deleteFileMetadata).not.toHaveBeenCalled();
+			expect(deleteFileAndClearTasks).not.toHaveBeenCalled();
 		});
 
 		it('should not present cleanup modal when all files exist in vault', async () => {
 			const filesToSync: Record<string, unknown> = {
 				'Projects/ProjectA.md': { defaultProjectId: 'proj-a' },
 			};
-			(mockPlugin as Record<string, unknown>).fileMetadataService = {
-				getAllFileMetadata: vi.fn().mockResolvedValue(filesToSync),
-				checkForDuplicates: vi.fn().mockResolvedValue({ duplicates: {} }),
-				deleteFileMetadata: vi.fn(),
-			};
+			mockFilesToSync(filesToSync);
 			(mockPlugin as { app: { vault: { getAbstractFileByPath: Mock } } }).app.vault.getAbstractFileByPath = vi.fn().mockReturnValue({});
 
 			await service.syncFiles(false);
@@ -313,11 +294,7 @@ describe('TickTickService', () => {
 				'Projects/ProjectA.md': { defaultProjectId: 'proj-a' },
 				'Projects/ProjectB.md': { defaultProjectId: 'proj-b' },
 			};
-			(mockPlugin as Record<string, unknown>).fileMetadataService = {
-				getAllFileMetadata: vi.fn().mockResolvedValue(filesToSync),
-				checkForDuplicates: vi.fn().mockResolvedValue({ duplicates: {} }),
-				deleteFileMetadata: vi.fn(),
-			};
+			mockFilesToSync(filesToSync);
 			(mockPlugin as { app: { vault: { getAbstractFileByPath: Mock } } }).app.vault.getAbstractFileByPath = vi.fn().mockReturnValue({});
 			deleteTaskFromSpecificFile = vi.fn().mockResolvedValue(undefined);
 			(mockPlugin as { fileOperation: Record<string, unknown> }).fileOperation = {
@@ -479,6 +456,41 @@ describe('TickTickService', () => {
 			expect(upsertFile).not.toHaveBeenCalledWith(expect.any(String), 'proj-a');
 			const folderSync = (mockPlugin as { folderSyncService: { resolveFileLocationConflict: Mock } }).folderSyncService;
 			expect(folderSync.resolveFileLocationConflict).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('checkDataBase - user-managed files', () => {
+		it('keeps an explicitly placed file mapped to its project', async () => {
+			(getSettings as Mock).mockReturnValue({ keepProjectFolders: false });
+			const path = 'this/is/deep/List Name.md';
+			const vaultFile = Object.create(TFile.prototype);
+			const plugin = mockPlugin as {
+				saveSettings: Mock;
+				app: {
+					vault: {
+						getMarkdownFiles: Mock;
+						getAbstractFileByPath: Mock;
+					};
+				};
+			};
+			plugin.saveSettings = vi.fn();
+			plugin.app.vault.getMarkdownFiles.mockReturnValue([
+				{ path, basename: 'List Name', name: 'List Name.md' },
+			]);
+			plugin.app.vault.getAbstractFileByPath.mockReturnValue(vaultFile);
+			(getFile as Mock).mockResolvedValue({
+				path,
+				defaultProjectId: 'proj-a',
+				managedByPlugin: false,
+			});
+			vi.spyOn(service, 'getProjects').mockResolvedValue([
+				{ id: 'proj-a', name: 'List Name: Deep' },
+			] as never);
+			service.api = undefined as never;
+
+			await service.checkDataBase();
+
+			expect(upsertFile).not.toHaveBeenCalled();
 		});
 	});
 });

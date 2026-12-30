@@ -23,6 +23,7 @@ vi.mock('@/settings', () => ({
 		archivedListsFolder: 'Archived',
 		keepProjectFolders: true,
 	})),
+	getDefaultFolder: vi.fn(() => 'Tasks'),
 }));
 
 vi.mock('@/db/dexie', () => ({
@@ -68,7 +69,7 @@ function makeService(): ListLifecycleService {
 	};
 	return new ListLifecycleService(
 		app as unknown as App,
-		{ fileMetadataService: {} } as unknown as TickTickSync
+		{} as unknown as TickTickSync
 	);
 }
 

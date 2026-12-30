@@ -45,6 +45,11 @@ describe('reading task lines (review finding 4)', () => {
 		expect(unsyncedIn(facts)).toBe(2);
 		expect(unsyncedIn(facts, true)).toBe(4);
 	});
+	it('counts the boxes 2.0.17 and later also send: [/] and [-]', () => {
+		const facts = scanTaskLines(['- [-] Dropped #ticktick', '- [/] Started #ticktick', '- [-] plain', '- [/] plain', '- [?] other #ticktick'].join('\n'));
+		expect(facts).toMatchObject({ unsynced: 2, untagged: 2 });
+	});
+
 });
 
 describe('a note that becomes a list note while it holds new tasks (review finding 1)', () => {

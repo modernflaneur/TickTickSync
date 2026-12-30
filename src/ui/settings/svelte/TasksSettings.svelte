@@ -3,6 +3,7 @@
 	import { updateSettings } from '@/settings';
 	import type TickTickSync from '@/main';
 	import { LINK_BEHAVIOR, LINK_VISIBILITY } from '@/ui/settings/svelte/constants.svelte.js';
+	import { TASK_FORMAT, type TaskFormat } from '@/taskFormat';
 	import './SettingsStyles.css';
 	import ResetTasksControl from '@/ui/settings/svelte/ResetTasksControl.svelte';
 
@@ -13,6 +14,7 @@
 	let isWorking: boolean = false;
 	let fileLinksInTickTick: string;
 	let taskLinksInObsidian: string;
+	let taskFormat: TaskFormat;
 	let syncNotes: boolean;
 	let keepProjectFolders: boolean;
 	let linkBehaviorOptions: Record<string, string> = LINK_BEHAVIOR;
@@ -58,6 +60,7 @@
 	// Use store subscription for values, and mirror them for form controls
 	$: fileLinksInTickTick = $settingsStore.fileLinksInTickTick;
 	$: taskLinksInObsidian = $settingsStore.taskLinksInObsidian;
+	$: taskFormat = $settingsStore.taskFormat ?? TASK_FORMAT.EMOJI;
 	$: syncNotes = $settingsStore.syncNotes;
 	$: keepProjectFolders = $settingsStore.keepProjectFolders;
 	$: readingLink = $settingsStore.taskDisplay?.reading?.link ?? 'show';
@@ -85,6 +88,12 @@
 
 	async function handleTickTickTaskLinkChange(value: string) {
 		settingsStore.update((s) => ({ ...s, fileLinksInTickTick: value }));
+		await plugin.saveSettings();
+	}
+
+	async function handleTaskFormatChange(value: string) {
+		const format: TaskFormat = value === TASK_FORMAT.DATAVIEW ? TASK_FORMAT.DATAVIEW : TASK_FORMAT.EMOJI;
+		updateSettings({ taskFormat: format });
 		await plugin.saveSettings();
 	}
 
@@ -128,28 +137,29 @@
 		await plugin.saveSettings();
 	}
 </script>
-<div class="{isWorking ? 'wait-cursor' : 'default-cursor'}">
+<div class:tts-busy={isWorking}>
 	{#if showKeepFoldersModal}
 	<div
 		class="local-modal-backdrop"
+		class:tts-busy={modalWorking}
 		role="button"
 		tabindex="0"
 		on:click={modalWorking ? undefined : closeKeepFoldersModal}
 		on:keydown={(e) => { if (!modalWorking && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); closeKeepFoldersModal(); } }}
 		aria-label="Close"
-		style={modalWorking ? 'cursor: wait;' : ''}
 	></div>
 	<div
 		class="local-modal-dialog"
+		class:tts-busy={modalWorking}
 		role="dialog"
 		aria-modal="true"
-		style={modalWorking ? 'cursor: wait;' : ''}
+		aria-labelledby="tts-keep-folders-title"
 	>
 		<div class="local-modal-content">
-			<h2>Reorganize Files?</h2>
+			<h2 id="tts-keep-folders-title">Reorganize Files?</h2>
 			<p>Would you like to reorganize existing task files into folders now?</p>
 			<p>This will move plugin-managed files to match your TickTick folder structure.</p>
-			<p style="color:var(--text-warning);"><em>Files without a default project will not be moved.</em></p>
+			<p class="tts-warning-text"><em>Files without a default project will not be moved.</em></p>
 			<div class="local-modal-actions">
 				<button class="mod-cta"
 					on:click={confirmKeepFoldersChange}
@@ -157,7 +167,7 @@
 					{modalWorking ? 'Reorganizing...' : 'Yes, reorganize'}
 				</button>
 				<button
-					style="margin-left:1em;"
+					class="tts-modal-cancel-button"
 					on:click={closeKeepFoldersModal}
 					disabled={modalWorking}
 				>
@@ -239,11 +249,33 @@
 
 	</div>
 
+	<div class="task-settings ">
+		<div class="setting-item">
+			<div class="setting-item-info">
+				<div class="setting-item-name">Task format</div>
+				<div class="setting-item-description">
+					Choose how dates, priority and recurrence are written on task lines.
+					Both formats are always read, so existing tasks keep working either way.
+				</div>
+			</div>
+			<div class="setting-item-control">
+				<select
+					class="dropdown"
+					bind:value={taskFormat}
+					on:change={(e: Event) => handleTaskFormatChange((e.target as HTMLSelectElement).value)}
+				>
+					<option value={TASK_FORMAT.EMOJI}>Tasks Emoji Format</option>
+					<option value={TASK_FORMAT.DATAVIEW}>Tasks Dataview Format</option>
+				</select>
+			</div>
+		</div>
+	</div>
+
 	<hr>
 
 	<div class="task-settings ">
-		<h3 class="setting-item-name" style="margin-bottom: 8px;">Task Display</h3>
-		<p class="setting-item-description" style="margin-bottom: 12px;">
+		<h3 class="setting-item-name tts-task-display-title">Task Display</h3>
+		<p class="setting-item-description tts-task-display-desc">
 			Control which task elements are visible in Reading mode and Edit mode.
 		</p>
 
@@ -251,8 +283,8 @@
 			<div class="setting-item-info">
 				<div class="setting-item-name">TickTick Link</div>
 			</div>
-			<div class="setting-item-control" style="gap: 8px; flex-wrap: wrap;">
-				<label style="font-size: var(--font-small);">Reading:
+			<div class="setting-item-control tts-wrapped-control">
+				<label class="tts-small-label">Reading:
 					<select
 						class="dropdown"
 						bind:value={readingLink}
@@ -263,7 +295,7 @@
 						{/each}
 					</select>
 				</label>
-				<label style="font-size: var(--font-small);">Edit:
+				<label class="tts-small-label">Edit:
 					<select
 						class="dropdown"
 						bind:value={editingLink}
@@ -281,15 +313,15 @@
 			<div class="setting-item-info">
 				<div class="setting-item-name">TickTick ID</div>
 			</div>
-			<div class="setting-item-control" style="gap: 8px; flex-wrap: wrap;">
-				<label style="font-size: var(--font-small);">Reading:
+			<div class="setting-item-control tts-wrapped-control">
+				<label class="tts-small-label">Reading:
 					<input
 						type="checkbox"
 						bind:checked={readingId}
 						on:change={(e: Event) => handleTaskDisplayChange('reading.id', (e.target as HTMLInputElement).checked)}
 					/>
 				</label>
-				<label style="font-size: var(--font-small);">Edit:
+				<label class="tts-small-label">Edit:
 					<input
 						type="checkbox"
 						bind:checked={editingId}
@@ -303,15 +335,15 @@
 			<div class="setting-item-info">
 				<div class="setting-item-name">#ticktick Tag</div>
 			</div>
-			<div class="setting-item-control" style="gap: 8px; flex-wrap: wrap;">
-				<label style="font-size: var(--font-small);">Reading:
+			<div class="setting-item-control tts-wrapped-control">
+				<label class="tts-small-label">Reading:
 					<input
 						type="checkbox"
 						bind:checked={readingTag}
 						on:change={(e: Event) => handleTaskDisplayChange('reading.tag', (e.target as HTMLInputElement).checked)}
 					/>
 				</label>
-				<label style="font-size: var(--font-small);">Edit:
+				<label class="tts-small-label">Edit:
 					<input
 						type="checkbox"
 						bind:checked={editingTag}

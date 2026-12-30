@@ -53,11 +53,14 @@ vi.mock('@/db/projects', () => ({
 const upsertFile = vi.fn(async (path: string, defaultProjectId?: string) => {
 	filesTable.set(path, { ...filesTable.get(path), path, defaultProjectId });
 });
+const updateFilePath = vi.fn(async (_from: string, _to: string) => {});
 vi.mock('@/db/files', () => ({
 	upsertFile: (path: string, id?: string) => upsertFile(path, id),
 	getAllFiles: vi.fn(async () => [...filesTable.values()]),
 	getFile: vi.fn(async (p: string) => filesTable.get(p)),
 	deleteFile: vi.fn(),
+	getFilepathForProjectId: vi.fn(async (id: string) => [...filesTable.values()].find(f => f.defaultProjectId === id)?.path),
+	updateFilePathAndTasks: (from: string, to: string) => updateFilePath(from, to),
 }));
 vi.mock('@/settings', () => ({
 	getSettings: vi.fn(() => ({ inboxID: 'inbox-1', inboxName: 'Inbox', keepProjectFolders: false })),
@@ -70,7 +73,7 @@ import { TFile } from 'obsidian';
 import { ProjectSyncService } from '@/services/ProjectSyncService';
 
 function makeService(existing: string[]) {
-	const updateFilePath = vi.fn(async () => {});
+	updateFilePath.mockClear();
 	const vaultRename = vi.fn(async () => {});
 	const renameFile = vi.fn(async () => {});
 	const fileAt = (p: string) => (existing.includes(p) ? Object.assign(new TFile(), { path: p }) : null);
@@ -78,11 +81,7 @@ function makeService(existing: string[]) {
 	const adoptFetchedLists = vi.fn(async () => {});
 	const plugin = {
 		recordRebuild: { adoptFetchedLists },
-		fileMetadataService: {
-			getAllFileMetadata: vi.fn(async () => ({})),
-			getFilepathForProjectId: vi.fn(async (id: string) => [...filesTable.values()].find(f => f.defaultProjectId === id)?.path),
-			updateFilePath,
-		},
+		fileTaskQueries: { getAllFileMetadata: vi.fn(async () => ({})) },
 	};
 	const svc = new ProjectSyncService(app as never, plugin as never);
 	return { svc, updateFilePath, vaultRename, renameFile, adoptFetchedLists };

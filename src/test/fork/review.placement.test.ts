@@ -16,7 +16,8 @@ vi.mock('@/db/dexie', () => ({
 		projects: { get: vi.fn(async () => ({ id: 'list-1', project: { id: 'list-1', name: 'Garden' } })) },
 	},
 }));
-vi.mock('@/db/files', () => ({ getFile: vi.fn().mockResolvedValue(undefined) }));
+const recordedNote = vi.fn(async () => 'Projects/Planting.md' as string | undefined);
+vi.mock('@/db/files', () => ({ getFile: vi.fn().mockResolvedValue(undefined), getFilepathForProjectId: () => recordedNote() }));
 vi.mock('@/db/projects', () => ({ getPausedProjectIds: vi.fn().mockResolvedValue(new Set()) }));
 vi.mock('@/settings', () => ({
 	getSettings: vi.fn(() => ({ SyncTag: '', SyncProject: '', tagAndOr: 1, defaultProjectId: 'inbox', keepProjectFolders: true, inboxID: 'inbox' })),
@@ -38,7 +39,8 @@ describe('placement with project folders on (Brainforest fork)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		const app = { vault: { getAbstractFileByPath: vi.fn((p: string) => (existing.has(p) ? Object.assign(new TFile(), { path: p }) : null)) } };
-		const plugin = { fileMetadataService: { getFilepathForProjectId: vi.fn(async () => 'Projects/Planting.md') } };
+		recordedNote.mockResolvedValue('Projects/Planting.md');
+		const plugin = {};
 		coordinator = new VaultSyncCoordinator(app as never, plugin as never, folderSync as never);
 	});
 
@@ -50,12 +52,13 @@ describe('placement with project folders on (Brainforest fork)', () => {
 		expect(folderSync.getFilePathForTask).not.toHaveBeenCalled();
 	});
 
-	it('keeps the folder path when no note names the list (as the original does)', async () => {
+	it('uses the list\'s recorded note when no note names the list (as the original does since 2.0.17)', async () => {
 		vi.mocked(db.files.toArray).mockResolvedValue([{ path: 'Projects/Planting.md', defaultProjectId: 'list-1' }] as never);
-		expect(await target()).toBe('Tasks/Outdoor/Garden.md');
+		expect(await target()).toBe('Projects/Planting.md');
 	});
 
 	it('ignores a property note that is gone', async () => {
+		recordedNote.mockResolvedValue('Gone.md');
 		vi.mocked(db.files.toArray).mockResolvedValue([{ path: 'Gone.md', defaultProjectId: 'list-1', defaultFromProperty: true }] as never);
 		expect(await target()).toBe('Tasks/Outdoor/Garden.md');
 	});

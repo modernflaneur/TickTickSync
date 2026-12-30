@@ -19,6 +19,7 @@
  * reports a clash.
  */
 import YAML from 'yaml';
+import { TASK_CHECKBOX_SOURCE } from '@/taskStatus';
 
 /** The note property that names the list a note is the default note of (its TickTick list id). */
 export const LIST_PROPERTY = 'tickticksync-project';
@@ -44,9 +45,9 @@ const ID_MARK = /\[ticktick_id::\s*([^\]\s]+)\s*\]/u;
 /** A fenced code block starts or ends, also inside a quote: the fence, then what follows it. */
 const FENCE = /^[ \t>]*(`{3,}|~{3,})(.*)$/u;
 /** A task line the plugin itself would send to TickTick (its own pattern, REGEX.TickTick_TAG). */
-const TAGGED_TASK = /^\s*- \[[x ]\] [\s\S]*#ticktick/iu;
+const TAGGED_TASK = new RegExp(`^\\s*-\\s+${TASK_CHECKBOX_SOURCE}\\s+[\\s\\S]*#ticktick`, 'iu');
 /** A plain task line the plugin's full-vault sync would tag. */
-const PLAIN_TASK = /^\s*- \[[x ]\] /iu;
+const PLAIN_TASK = new RegExp(`^\\s*- +${TASK_CHECKBOX_SOURCE} `, 'iu');
 /** The plugin's own test for "has an id" (taskParser.hasTickTickId: REGEX.TickTick_ID, then the dataview form). */
 const HAS_ID = /\[ticktick_id::\s*[\d\S]+\]/u;
 const HAS_DV_ID = /ticktick_id(.*?)%/u;

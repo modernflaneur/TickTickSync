@@ -2,10 +2,23 @@
 
 This is a fork of [TickTickSync](https://github.com/thesamim/TickTickSync) by thesamim, made for Brainforest. It fixes the fault that makes tasks appear twice in notes when one vault is used on two devices. Only general features go in.
 
-- **Upstream:** thesamim/TickTickSync, commit `41d2b2f` ("Handle archived, deleted and paused TickTick lists (2.0.16) (#405)"), version **2.0.16**.
+- **Upstream:** thesamim/TickTickSync, commit `c57647c`, version **2.0.19** (joined on 30 December 2026; the fork began from 2.0.16, `41d2b2f`).
 - **Fork branch:** `brainforest`. `master` is upstream, untouched.
 - **Licence:** GPL-3.0, as upstream. `LICENSE.md`, the author field and the copyright stay as they were. The fork's own files are under the same licence.
-- **Plugin id and name:** `tickticksync-brainforest`, "TickTickSync (Brainforest)". The version stays upstream's (2.0.16), so upstream's data migrations and "what's new" list behave as they would for an update.
+- **Plugin id and name:** `tickticksync-brainforest`, "TickTickSync (Brainforest)". The version stays upstream's (2.0.19), so upstream's data migrations and "what's new" list behave as they would for an update.
+
+## Joining 2.0.19 (30 December 2026)
+
+What changed in the fork's own parts when upstream's 2.0.17 to 2.0.19 were brought in:
+
+- Upstream removed `FileMetadataService` and split `services/index.ts` into smaller services. The map below names the old places; the functions are now in `db/files.ts` (`upsertFile`, `updateFilePathAndTasks`, `deleteFileAndClearTasks`, `getFilepathForProjectId`) and `FileTaskQueries`.
+- **Which note a list's tasks go to** (`pickDefaultFile`): the note whose property names the list, then a note the user placed (upstream's `managedByPlugin: false`), then the first.
+- **An unticked line with a done date** (`[ ] … ✅`): upstream now reads it as "won't do". A whole-note scan never sends that guess to TickTick when TickTick says otherwise; the line is rewritten from TickTick. This widens the fork's rule for old unticked lines. A box marked `[-]` is still sent.
+- **The database check** no longer clears the list of a note that names its list in its property.
+- **Held new tasks** also count `[-]` and `[/]` boxes, because the sync now sends those too.
+- The deletion box (list and due day for each task) covers the new `DatabaseIntegrityService` and `FileTaskSyncService`.
+- The database's version did not change, so going back to the 2.0.16 build is a matter of putting its files back.
+- Upstream's test "round-trips [-] with ❌" (`wontDoStatus.test.ts`) assumes a time zone at or behind UTC. It fails on a Mac east of it and passes with `TZ=UTC`.
 
 ## The fault
 

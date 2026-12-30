@@ -131,13 +131,13 @@ describe('review fixes: RecordRebuildService', () => {
 			const plugin = {
 				recordRebuild: { holdsNewTasks: vi.fn(async (p: string) => p === 'Planting.md') },
 				tickTickRestAPI: { createTask },
-				fileMetadataService: { getFileMetadata: vi.fn() },
+				fileTaskQueries: { getDefaultProjectForFile: vi.fn() },
 			};
 			const { TFile } = await import('obsidian');
 			const app = { vault: { getAbstractFileByPath: () => new (TFile as unknown as new () => object)() } };
 			const detector = new TaskModificationDetector(app as never, plugin as never);
 			expect(await detector.checkFileForNewTasks('Planting.md')).toBe(false);
-			expect(plugin.fileMetadataService.getFileMetadata).not.toHaveBeenCalled();
+			expect(plugin.fileTaskQueries.getDefaultProjectForFile).not.toHaveBeenCalled();
 			expect(createTask).not.toHaveBeenCalled();
 		});
 	});

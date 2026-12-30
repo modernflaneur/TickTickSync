@@ -202,7 +202,7 @@ describe('RecordRebuildService (on the real database, fake-indexeddb)', () => {
 			expect(await db.files.get('Projects/Garden.md')).toMatchObject({ defaultProjectId: 'list-1', defaultFromProperty: true });
 			expect((await db.files.get('Tasks/Garden.md'))?.defaultProjectId).toBeUndefined();
 			expect((await db.tasks.get('tt:' + A))?.file).toBe('Projects/Garden.md');
-			const { getFilepathForProjectId } = new (await import('@/repositories/FileMetadataService')).FileMetadataService();
+			const { getFilepathForProjectId } = await import('@/db/files');
 			expect(await getFilepathForProjectId('list-1')).toBe('Projects/Garden.md');
 			expect(app.vault.files).toEqual(before);
 		});

@@ -7,7 +7,7 @@ import { getDefaultFolder, getSettings } from '@/settings';
 import log from '@/utils/logger';
 import { db } from '@/db/dexie';
 import { getAllProjects, getLocalProjectById, isProjectArchived } from '@/db/projects';
-import { upsertFile, getAllFiles } from '@/db/files';
+import { upsertFile, getAllFiles, getFilepathForProjectId, updateFilePathAndTasks } from '@/db/files';
 import { newListNoteText } from '@/fork/recordRebuild';
 import { actionNotice } from '@/fork/actionNotice';
 import { isUsersListNote } from '@/fork/listNotes';
@@ -96,13 +96,13 @@ export class ProjectSyncService {
 				}
 				// the user's note: links to it are updated too
 				await this.app.fileManager.renameFile(vaultFile, newPath);
-				await this.plugin.fileMetadataService.updateFilePath(currentPath, newPath);
+				await updateFilePathAndTasks(currentPath, newPath);
 			},
 		);
 	}
 
 	async checkProjectRename(ttProjectId: string, ttProjectName: string, ttProject?: IProject): Promise<void> {
-		const fileMetadatas = await this.plugin.fileMetadataService.getAllFileMetadata();
+		const fileMetadatas = await this.plugin.fileTaskQueries.getAllFileMetadata();
 		if (!fileMetadatas) return;
 		const projects = await getAllProjects();
 
@@ -111,7 +111,7 @@ export class ProjectSyncService {
 		// cached before we ever managed to map it to a file (first run: the
 		// projects cache is populated in the same pass, so nothing ever looks
 		// "new" again and the mapping would never be created).
-		const mappedPath = await this.plugin.fileMetadataService.getFilepathForProjectId(ttProjectId);
+		const mappedPath = await getFilepathForProjectId(ttProjectId);
 
 		// Archived/deleted/paused lists keep their file where it is. Never
 		// create or relocate a normal-location file for them: doing so produces
@@ -220,7 +220,7 @@ export class ProjectSyncService {
 
 			if (!currentFile) {
 				log.debug(`No file found for project ${ttProjectId}`);
-				currentFilePath = await this.plugin.fileMetadataService.getFilepathForProjectId(ttProjectId);
+				currentFilePath = await getFilepathForProjectId(ttProjectId);
 				log.debug(`currentFilePath: ${currentFilePath}`);
 				if (!currentFilePath) {
 					log.debug(`No file found for project ${ttProjectId} and no default file found`);
@@ -230,12 +230,19 @@ export class ProjectSyncService {
 				currentFilePath = currentFile.path;
 			}
 
+			const safeProjectName = ttProjectName.replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
 			let newFilePath: string;
-			if (this.folderSyncService) {
+			if (currentFile?.managedByPlugin === false) {
+				// A file the user placed in a specific folder keeps that folder;
+				// only its filename follows the new list name.
+				const parent = currentFile.path.includes('/')
+					? currentFile.path.substring(0, currentFile.path.lastIndexOf('/'))
+					: '';
+				newFilePath = parent ? `${parent}/${safeProjectName}.md` : `${safeProjectName}.md`;
+			} else if (this.folderSyncService) {
 				newFilePath = await this.folderSyncService.getFilePathForProject(ttProjectId, ttProjectName, ttProject?.groupId);
 			} else {
 				const folder = getDefaultFolder();
-				const safeProjectName = ttProjectName.replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
 				newFilePath = (folder ? folder + "/" : "") + safeProjectName + '.md';
 			}
 
@@ -256,10 +263,10 @@ export class ProjectSyncService {
 					log.debug(`Renaming ${currentFilePath} to ${newFilePath}`);
 					await this.app.vault.rename(vaultFile, newFilePath);
 					log.debug(`Updating file path in database from ${currentFilePath} to ${newFilePath}`);
-					await this.plugin.fileMetadataService.updateFilePath(currentFilePath, newFilePath);
+					await updateFilePathAndTasks(currentFilePath, newFilePath);
 				} else {
 					log.warn(`File ${currentFilePath} not found in vault, updating database only`);
-					await this.plugin.fileMetadataService.updateFilePath(currentFilePath, newFilePath);
+					await updateFilePathAndTasks(currentFilePath, newFilePath);
 				}
 			}
 		}

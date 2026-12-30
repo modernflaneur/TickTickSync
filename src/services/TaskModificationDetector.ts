@@ -28,6 +28,14 @@ import { getSettings } from '@/settings';
 import log from '@/utils/logger';
 import ObjectID from 'bson-objectid';
 import { normalizeRepeatFlag } from '@/utils/RecurrenceConverter';
+import {
+	TASK_STATUS,
+	checkboxCharacterFromLineText,
+	getTaskStatusFromLineText,
+	isCancelledStatus,
+	isOpenStatus,
+	normalizeTaskStatus
+} from '@/taskStatus';
 
 export interface TaskModifications {
 	titleModified: boolean;
@@ -142,10 +150,21 @@ export class TaskModificationDetector {
 
 				new Notice(`New task created: ${newTask.title} (ID: ${newTask.id})`);
 
-				// If task was created as completed, close it in TickTick
-				if (currentTask.status != 0) {
-					await this.plugin.tickTickRestAPI?.CloseTask(newTask.id, newTask.projectId);
-					await this.plugin.taskRepository.closeTask(newTask.id);
+				// A line can be created directly in any of the three states.
+				// The create payload already carries the status, but the explicit
+				// status call makes the transition consistent with edits to an
+				// existing task (and with older TickTick versions).
+				const createdStatus = normalizeTaskStatus(currentTask.status);
+				if (createdStatus !== TASK_STATUS.OPEN) {
+					if (isCancelledStatus(createdStatus)) {
+						await this.plugin.tickTickRestAPI?.AbandonTask(newTask.id, newTask.projectId);
+					} else {
+						await this.plugin.tickTickRestAPI?.CloseTask(newTask.id, newTask.projectId);
+					}
+					// Do this before the final upsert: otherwise the created task
+					// object would overwrite the repository's status change.
+					newTask.status = createdStatus;
+					newTask.completedTime = currentTask.completedTime || newTask.completedTime;
 				}
 
 				// Preserve date holder (Obsidian-specific data)
@@ -194,7 +213,7 @@ export class TaskModificationDetector {
 		}
 
 		// Ensure file is registered in metadata before scanning
-		await this.plugin.fileMetadataService?.getFileMetadata(file_path);
+		await this.plugin.fileTaskQueries?.getDefaultProjectForFile(file_path);
 
 		if (!(file instanceof TFile)) { return false; }
 		const fileMap = new NewFileMap(this.app, this.plugin, file);
@@ -330,6 +349,15 @@ export class TaskModificationDetector {
 			const parentChanged = (taskRecord.parentId || '') !== (savedTask.parentId || '');
 
 			if (!moveCheck.moved && !parentChanged) {
+				// A cancelled task pulled from TickTick can still have the old
+				// `[ ] … ✅` line when the vault update was suppressed by a
+				// stale timestamp. Repair it instead of treating the unchanged
+				// line as a user request to reopen the task.
+				if (isCancelledStatus(savedTask.status) && getTaskStatusFromLineText(lineText) !== TASK_STATUS.WONT_DO) {
+					await this.plugin.fileOperation?.abandonTaskInTheFile(taskId);
+					return true;
+				}
+
 				// Task hasn't changed, ensure sync timestamps are current
 				const localTask = await this.plugin.taskRepository.loadLocalTaskById(taskId);
 				if (localTask && (!localTask.lastVaultSync || localTask.lastVaultSync < localTask.updatedAt || !localTask.file)) {
@@ -355,8 +383,13 @@ export class TaskModificationDetector {
 		// TickTick at the next vault sync. Reopening still works by clicking
 		// the box or editing the line (those paths don't come through here
 		// with fromScan).
-		if (fromScan && lineTask && lineTask.status === 0 && savedTask.status !== undefined && savedTask.status !== 0) {
-			log.warn(`Not reopening task ${taskId} from an old unticked line in ${filepath}: TickTick has it done. The line will be rewritten from TickTick.`);
+		// The same goes for an unticked line with a done date, which upstream
+		// (2.0.17 and later) reads as "won't do": that is a guess from the
+		// date, so a scan never sends it either.
+		const boxIsOpen = isOpenStatus(getTaskStatusFromLineText(lineText) ?? lineTask?.status);
+		if (fromScan && lineTask && boxIsOpen && savedTask.status !== undefined
+			&& normalizeTaskStatus(lineTask.status) !== normalizeTaskStatus(savedTask.status)) {
+			log.warn(`Not changing the status of task ${taskId} from an unticked line in ${filepath}: TickTick has another status. The line will be rewritten from TickTick.`);
 			if (localTaskRecord?.localId && localTaskRecord.file === filepath) {
 				const { db } = await import('@/db/dexie');
 				await db.tasks.update(localTaskRecord.localId, { lastVaultSync: 0 });
@@ -618,7 +651,7 @@ export class TaskModificationDetector {
 		oldFilePath: string;
 		restored: boolean;
 	}> {
-		const oldFilePath = await this.plugin.fileMetadataService.getFilepathForTask(taskId);
+		const oldFilePath = await this.plugin.fileTaskQueries.getFilepathForTask(taskId);
 		let moved = !!(oldFilePath && oldFilePath !== currentPath);
 		// `restored` marks a task that was automatically restored out of a
 		// deleted/paused list. It is a consequence of the list lifecycle, not a
@@ -751,15 +784,23 @@ export class TaskModificationDetector {
 	}
 
 	/**
-	 * Handle task status change (complete/incomplete)
+	 * Handle task status change (complete / won't do / incomplete)
 	 */
 	private async handleStatusChange(lineTask: ITask): Promise<void> {
-		if (lineTask.status != 0) {
-			await this.plugin.tickTickRestAPI?.CloseTask(lineTask.id, lineTask.projectId);
-			await this.plugin.taskRepository.closeTask(lineTask.id);
-		} else {
-			await this.plugin.tickTickRestAPI?.OpenTask(lineTask.id, lineTask.projectId);
-			await this.plugin.taskRepository.reopenTask(lineTask.id);
+		const status = normalizeTaskStatus(lineTask.status);
+		switch (status) {
+			case TASK_STATUS.WONT_DO:
+				await this.plugin.tickTickRestAPI?.AbandonTask(lineTask.id, lineTask.projectId);
+				await this.plugin.taskRepository.abandonTask(lineTask.id);
+				break;
+			case TASK_STATUS.COMPLETED:
+				await this.plugin.tickTickRestAPI?.CloseTask(lineTask.id, lineTask.projectId);
+				await this.plugin.taskRepository.closeTask(lineTask.id);
+				break;
+			default:
+				await this.plugin.tickTickRestAPI?.OpenTask(lineTask.id, lineTask.projectId);
+				await this.plugin.taskRepository.reopenTask(lineTask.id);
+				break;
 		}
 		new Notice(`Task ${lineTask.id} status updated`);
 	}
@@ -834,9 +875,9 @@ export class TaskModificationDetector {
 				const oldItem = parentTask.items.find((item) => item.id == itemId);
 				if (oldItem) {
 					if (oldItem.title.trim() != newItem!.description.trim() ||
-						oldItem.status != (newItem!.status ? 2 : 0)) {
+						oldItem.status != newItem!.status) {
 						oldItem.title = newItem!.description.trim();
-						oldItem.status = newItem!.status ? 2 : 0;
+						oldItem.status = newItem!.status;
 						modified = true;
 					}
 				} else {
@@ -845,7 +886,7 @@ export class TaskModificationDetector {
 					parentTask.items.push({
 						id: itemId,
 						title: newItem!.description,
-						status: newItem!.status ? 2 : 0
+						status: newItem!.status
 					});
 					modified = true;
 				}
@@ -856,7 +897,7 @@ export class TaskModificationDetector {
 				parentTask.items.push({
 					id: OidHexString,
 					title: newItem!.description,
-					status: newItem!.status ? 2 : 0
+					status: newItem!.status
 				});
 
 				// CRITICAL: Get the file from fileMap, not from active workspace
@@ -866,11 +907,13 @@ export class TaskModificationDetector {
 
 				if (file && lineNumber !== undefined) {
 					try {
-						const fileContent = await this.app.vault.read(file);
-						const lines = fileContent.split('\n');
-						const updatedItemContent = `${lineText} %%${OidHexString}%%`;
-						lines[lineNumber] = updatedItemContent;
-						await this.app.vault.modify(file, lines.join('\n'));
+						await this.app.vault.process(file, (data) => {
+							const lines = data.split('\n');
+							if (lineNumber >= 0 && lineNumber < lines.length) {
+								lines[lineNumber] = `${lines[lineNumber]} %%${OidHexString}%%`;
+							}
+							return lines.join('\n');
+						});
 					} catch (error) {
 						log.error(`Error updating item in file ${filepath}:`, error);
 					}
@@ -909,9 +952,13 @@ export class TaskModificationDetector {
 	): Promise<void> {
 		const newTaskCopy = { ...newTask };
 		newTaskCopy.items = [];
+		const lineCheckboxCharacter = checkboxCharacterFromLineText(lineTxt);
+		if (lineCheckboxCharacter && isOpenStatus(newTaskCopy.status)) {
+			newTaskCopy.checkboxCharacter = lineCheckboxCharacter;
+		}
 
 		const numTabs = this.plugin.taskParser.getNumTabs(lineTxt);
-		const decoratedText = await this.plugin.taskParser?.convertTaskToLine(newTaskCopy, numTabs);
+		const decoratedText = await this.plugin.taskParser?.convertTaskToLine(newTaskCopy, numTabs, lineTxt);
 
 
 		try {
@@ -930,7 +977,12 @@ export class TaskModificationDetector {
 				fileMap.replaceLines(line, 1 + noteLineCount, decoratedText);
 				const file = this.app.vault.getAbstractFileByPath(fileMap.getFilePath());
 				if (file instanceof TFile) {
-					await this.app.vault.modify(file, fileMap.getFileLines());
+					await this.app.vault.process(file, (data) => {
+						const freshMap = new NewFileMap(this.app, this.plugin, file);
+						freshMap.initFromContent(data);
+						freshMap.replaceLines(line, 1 + noteLineCount, decoratedText);
+						return freshMap.getFileLines();
+					});
 				}
 			}
 		} catch (error) {

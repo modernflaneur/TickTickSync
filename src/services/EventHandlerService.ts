@@ -3,7 +3,7 @@
  * Extracts event handling logic from main.ts
  */
 
-import { App, Editor, type MarkdownFileInfo, MarkdownView, TFolder } from 'obsidian';
+import { App, Editor, type MarkdownFileInfo, MarkdownView, TFile, TFolder } from 'obsidian';
 import type TickTickSync from '@/main';
 import { getSettings } from '@/settings';
 import log from '@/utils/logger';
@@ -22,18 +22,29 @@ export class EventHandlerService {
 	 * Register all event handlers
 	 */
 	registerAll(): void {
-		this.registerKeyboardEvents();
-		this.registerClickEvents();
+		this.registerDocumentEvents();
 		this.registerEditorChangeEvents();
 		this.registerFileEvents();
+		this.registerFileMenuEvents();
 		this.registerWorkspaceEvents();
 	}
 
 	/**
-	 * Register keyboard event handlers
+	 * Documents owned by the main window and any already-open popouts, plus
+	 * popouts opened later via `window-open`. `registerDomEvent` captures the
+	 * target at registration time, so listeners are removed automatically on
+	 * unload even if window focus changes in the meantime.
 	 */
-	private registerKeyboardEvents(): void {
-		this.plugin.registerDomEvent(document, 'keyup', async (evt: KeyboardEvent) => {
+	private getDocuments(): Document[] {
+		const docs = new Set<Document>([this.app.workspace.containerEl.ownerDocument]);
+		this.app.workspace.iterateAllLeaves(leaf => {
+			docs.add(leaf.view.containerEl.ownerDocument);
+		});
+		return Array.from(docs);
+	}
+
+	private registerDocumentEvents(): void {
+		const onKeyUp = async (evt: KeyboardEvent) => {
 			if (!getSettings().token) {
 				return;
 			}
@@ -63,14 +74,9 @@ export class EventHandlerService {
 					log.warn(`An error occurred while deleting tasks: ${String(error)}`);
 				}
 			}
-		});
-	}
+		};
 
-	/**
-	 * Register click event handlers
-	 */
-	private registerClickEvents(): void {
-		this.plugin.registerDomEvent(document, 'click', async (evt: MouseEvent) => {
+		const onClick = async (evt: MouseEvent) => {
 			const { target } = evt;
 
 			if (!getSettings().token) {
@@ -89,7 +95,19 @@ export class EventHandlerService {
 			if (target && (target as HTMLInputElement).type === 'checkbox') {
 				await this.plugin.checkboxEventhandler(evt, editor!);
 			}
-		});
+		};
+
+		const attach = (doc: Document) => {
+			this.plugin.registerDomEvent(doc, 'keyup', onKeyUp);
+			this.plugin.registerDomEvent(doc, 'click', onClick);
+		};
+
+		for (const doc of this.getDocuments()) {
+			attach(doc);
+		}
+		this.plugin.registerEvent(
+			this.app.workspace.on('window-open', (win) => attach(win.doc))
+		);
 	}
 
 	/**
@@ -143,7 +161,7 @@ export class EventHandlerService {
 
 				// Register the file in metadata so it can be scanned for tasks
 				if (this.plugin.fileOperation.isMarkdownFile(file.name)) {
-					await this.plugin.fileMetadataService?.getFileMetadata(file.path);
+					await this.plugin.fileTaskQueries?.getDefaultProjectForFile(file.path);
 				} else {
 					log.debug('non markdown file detected.', file.name);
 				}
@@ -205,6 +223,61 @@ export class EventHandlerService {
 				}
 			})
 		);
+	}
+
+	/**
+	 * Register the file explorer context menu entries for list actions.
+	 */
+	private registerFileMenuEvents(): void {
+		void this.plugin.listLifecycleService?.refreshFileMenuIndex();
+
+		this.plugin.registerEvent(
+			this.app.workspace.on('file-menu', (menu, file) => {
+				if (!getSettings().token) return;
+				if (!(file instanceof TFile) || !this.plugin.fileOperation.isMarkdownFile(file.path)) return;
+
+				const lifecycle = this.plugin.listLifecycleService;
+				if (!lifecycle) return;
+
+				try {
+					if (!lifecycle.addFileMenuItems(menu, file)) {
+						// Index may be cold or stale (for example a file created
+						// since the last sync). Refresh it for the next menu.
+						void lifecycle.refreshFileMenuIndex();
+					}
+				} catch (error) {
+					log.error('Failed to add TickTick list actions to the file menu:', error);
+				}
+			})
+		);
+
+		// Folder right-clicks pass the folder, and blank-space right-clicks in
+		// the file explorer pass the vault root, so this one handler covers
+		// both. Other sources (tabs, bookmarks, links) are ignored.
+		this.plugin.registerEvent(
+			this.app.workspace.on('file-menu', (menu, file, source) => {
+				if (!getSettings().token) return;
+				if (source !== 'file-explorer-context-menu') return;
+				if (!(file instanceof TFolder)) return;
+				if (!this.plugin.listLifecycleService) return;
+
+				const targetFolder = file.isRoot() ? '' : file.path;
+				menu.addItem(item => item
+					.setTitle('Create a TickTick list')
+					.setIcon('plus')
+					.setSection('action')
+					.onClick(() => {
+						void this.createListInFolder(targetFolder);
+					}));
+			})
+		);
+	}
+
+	private async createListInFolder(folder: string): Promise<void> {
+		const { CreateListModal } = await import('@/modals/CreateListModal');
+		const result = await new CreateListModal(this.app, { initialFolder: folder }).showModal();
+		if (!result) return;
+		await this.plugin.listLifecycleService?.createList(result.name, result.folder);
 	}
 
 	/**

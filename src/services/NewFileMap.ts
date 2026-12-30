@@ -3,6 +3,9 @@ import type { ITask } from '@/api/types/Task';
 import type TickTickSync from '@/main';
 import { getSettings } from '@/settings';
 import log from '@/utils/logger';
+import { TASK_CHECKBOX_SOURCE } from '@/taskStatus';
+
+const TWO_SPACE_CHECKLIST = new RegExp(`^\\s{2}- ${TASK_CHECKBOX_SOURCE}`);
 
 export interface ITaskRecord {
 	ID?: string;
@@ -69,15 +72,15 @@ export class NewFileMap {
 	}
 
 	async init(inFileContent: string | null = null) {
-		let fileContent;
-		if (inFileContent) {
-			fileContent = inFileContent;
-		} else {
-			fileContent = await this.plugin.fileOperation.readFileContent(this.file);
-		}
-		if (fileContent) {
-			this.fileLines = fileContent.split('\n');
-		}
+		const fileContent = inFileContent !== null
+			? inFileContent
+			: await this.plugin.fileOperation.readFileContent(this.file);
+		this.initFromContent(fileContent);
+	}
+
+	/** Synchronous initializer for atomic `vault.process` callbacks. */
+	initFromContent(fileContent: string) {
+		this.fileLines = fileContent ? fileContent.split('\n') : [];
 		this.rebuildEntries();
 	}
 
@@ -288,7 +291,7 @@ export class NewFileMap {
 			if (this.plugin.taskParser.isNoteLevel(line, parentTabs)) {
 				continue;
 			}
-			const isTwoSpaceChecklist = /^\s{2}- \[([xX ])]/.test(line);
+			const isTwoSpaceChecklist = TWO_SPACE_CHECKLIST.test(line);
 			const hasItemId = !!this.plugin.taskParser?.getLineItemId(line);
 			const hasTickId = this.plugin.taskParser?.hasTickTickId(line);
 			const hasTag = this.plugin.taskParser?.hasTickTickTag(line);

@@ -6,6 +6,7 @@ import { getSettings } from '@/settings';
 export class TaskDisplayProcessor {
 	private readonly plugin: TickTickSync;
 	private observer: MutationObserver | null = null;
+	private readonly documents = new Set<Document>();
 	private scanning = false;
 	private readonly pendingEditorScans = new Set<EditorView>();
 	private editorScanScheduled = false;
@@ -43,17 +44,13 @@ export class TaskDisplayProcessor {
 		});
 		this.plugin.registerEvent(layoutRef);
 
-		this.plugin.registerDomEvent(window, 'blur', () => {
-			this.scheduleScan();
-		});
-		this.plugin.registerDomEvent(window, 'focus', () => {
-			this.scheduleScan();
-		});
-		this.plugin.registerDomEvent(document, 'visibilitychange', () => {
-			this.scheduleScan();
-		});
-
 		this.startObserver();
+		for (const doc of this.getDocuments()) {
+			this.attachDocument(doc);
+		}
+		this.plugin.registerEvent(
+			this.plugin.app.workspace.on('window-open', (win) => this.attachDocument(win.doc))
+		);
 		this.scheduleScan();
 	}
 
@@ -62,6 +59,31 @@ export class TaskDisplayProcessor {
 		if (this.observer) {
 			this.observer.disconnect();
 			this.observer = null;
+		}
+		this.documents.clear();
+	}
+
+	/** Main window plus any already-open popouts. */
+	private getDocuments(): Document[] {
+		const docs = new Set<Document>([this.plugin.app.workspace.containerEl.ownerDocument]);
+		this.plugin.app.workspace.iterateAllLeaves(leaf => {
+			docs.add(leaf.view.containerEl.ownerDocument);
+		});
+		return Array.from(docs);
+	}
+
+	private attachDocument(doc: Document): void {
+		if (this.documents.has(doc)) return;
+		this.documents.add(doc);
+
+		const win = doc.defaultView;
+		if (win) {
+			this.plugin.registerDomEvent(win, 'blur', () => this.scheduleScan());
+			this.plugin.registerDomEvent(win, 'focus', () => this.scheduleScan());
+		}
+		this.plugin.registerDomEvent(doc, 'visibilitychange', () => this.scheduleScan());
+		if (doc.body) {
+			this.observer?.observe(doc.body, { childList: true, subtree: true });
 		}
 	}
 
@@ -78,10 +100,12 @@ export class TaskDisplayProcessor {
 		if (this.scanning) return;
 		this.scanning = true;
 		try {
-			for (const el of Array.from(activeDocument.querySelectorAll(
-				'li, div.HyperMD-task-line'
-			))) {
-				this.applyToElement(el as HTMLElement);
+			for (const doc of this.documents) {
+				for (const el of Array.from(doc.querySelectorAll(
+					'li, div.HyperMD-task-line'
+				))) {
+					this.applyToElement(el as HTMLElement);
+				}
 			}
 		} finally {
 			this.scanning = false;
@@ -143,8 +167,8 @@ export class TaskDisplayProcessor {
 		this.observer = new MutationObserver((mutations) => {
 			for (const mutation of mutations) {
 				for (const node of Array.from(mutation.addedNodes)) {
-					if (!(node.instanceOf(HTMLElement))) continue;
-					candidates.add(node);
+					if (node.nodeType !== Node.ELEMENT_NODE) continue;
+					candidates.add(node as HTMLElement);
 				}
 			}
 			if (!pending) {
@@ -152,7 +176,11 @@ export class TaskDisplayProcessor {
 				window.requestAnimationFrame(flush);
 			}
 		});
-		this.observer.observe(activeDocument.body, { childList: true, subtree: true });
+		for (const doc of this.documents) {
+			if (doc.body) {
+				this.observer.observe(doc.body, { childList: true, subtree: true });
+			}
+		}
 	}
 
 	private processContainer(el: HTMLElement): void {
@@ -211,11 +239,12 @@ export class TaskDisplayProcessor {
 				NodeFilter.SHOW_ELEMENT,
 				{
 					acceptNode: (node: Node) => {
-						if (!node.instanceOf(HTMLElement)) return NodeFilter.FILTER_SKIP;
-						if (node === ticktickTag) return NodeFilter.FILTER_SKIP;
-						if (node.classList.contains('cm-link') &&
-							!node.classList.contains('cm-comment') &&
-							!node.classList.contains('tt-tickticklink')) {
+						if (node.nodeType !== Node.ELEMENT_NODE) return NodeFilter.FILTER_SKIP;
+						const elNode = node as HTMLElement;
+						if (elNode === ticktickTag) return NodeFilter.FILTER_SKIP;
+						if (elNode.classList.contains('cm-link') &&
+							!elNode.classList.contains('cm-comment') &&
+							!elNode.classList.contains('tt-tickticklink')) {
 							return NodeFilter.FILTER_ACCEPT;
 						}
 						return NodeFilter.FILTER_SKIP;
@@ -234,10 +263,10 @@ export class TaskDisplayProcessor {
 	/**
 	 * Wraps each non-empty text node inside `root` in a `.tt-link-text` span.
 	 *
-	 * Important: do not use `document.createSpan(...)` here. Obsidian's DOM helper
-	 * creates the element and appends it to `document`, and a document can only
-	 * have one root element — that throws `HierarchyRequestError` ("Only one
-	 * element on document allowed"). Creating the span detached avoids this.
+	 * Important: use Obsidian's detached `createSpan(...)` helper here. Calling
+	 * `doc.createSpan(...)` would append the span to `document`, and a document
+	 * can only have one root element — that throws `HierarchyRequestError`
+	 * ("Only one element on document allowed").
 	 */
 	private wrapTextNodes(root: HTMLElement): void {
 		const doc = root.ownerDocument;
@@ -251,9 +280,7 @@ export class TaskDisplayProcessor {
 			node = walker.nextNode();
 		}
 		for (const textNode of textNodes) {
-			const span = doc.createElement('span');
-			span.classList.add('tt-link-text');
-			span.textContent = textNode.textContent;
+			const span = createSpan({ text: textNode.textContent ?? '', cls: 'tt-link-text' });
 			textNode.parentNode?.replaceChild(span, textNode);
 		}
 	}

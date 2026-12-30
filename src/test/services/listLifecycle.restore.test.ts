@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { IProject } from '@/api/types/Project';
 import type { LocalProject } from '@/db/schema';
 
-const filesTable: Array<{ path: string; defaultProjectId?: string }> = [];
+const filesTable: Array<{ path: string; defaultProjectId?: string; managedByPlugin?: boolean }> = [];
 const projectTable = new Map<string, LocalProject>();
 const vaultFiles = new Set<string>();
 const fileObjects = new Map<string, unknown>();
@@ -29,6 +29,7 @@ vi.mock('@/settings', () => ({
 		archivedListsFolder: 'Archived',
 		keepProjectFolders: true,
 	})),
+	getDefaultFolder: vi.fn(() => 'Tasks'),
 }));
 
 vi.mock('@/db/dexie', () => ({
@@ -61,10 +62,19 @@ vi.mock('@/db/files', () => ({
 		const index = filesTable.findIndex(f => f.path === path);
 		if (index >= 0) filesTable.splice(index, 1);
 	}),
+	deleteFileAndClearTasks: vi.fn(async (path: string) => {
+		const index = filesTable.findIndex(f => f.path === path);
+		if (index >= 0) filesTable.splice(index, 1);
+	}),
 	upsertFile: vi.fn(async (path: string, defaultProjectId?: string) => {
 		const existing = filesTable.find(f => f.path === path);
 		if (existing) existing.defaultProjectId = defaultProjectId;
 		else filesTable.push({ path, defaultProjectId });
+	}),
+	getFilepathForProjectId: vi.fn(async () => undefined),
+	updateFilePathAndTasks: vi.fn(async (oldPath: string, newPath: string) => {
+		const record = filesTable.find(f => f.path === oldPath);
+		if (record) record.path = newPath;
 	}),
 }));
 
@@ -76,7 +86,7 @@ vi.mock('@/modals/ListLifecycleModal', () => ({
 
 import { TFile } from 'obsidian';
 import { getLocalProjectById, updateProjectState } from '@/db/projects';
-import { upsertFile } from '@/db/files';
+import { updateFilePathAndTasks, upsertFile } from '@/db/files';
 import { ListLifecycleService } from '@/services/ListLifecycleService';
 import type TickTickSync from '@/main';
 import type { App } from 'obsidian';
@@ -111,26 +121,17 @@ function makeService(options: {
 			trashFile: vi.fn(async () => undefined),
 		},
 	};
-	const updateFilePath = vi.fn(async (oldPath: string, newPath: string) => {
-		const record = filesTable.find(f => f.path === oldPath);
-		if (record) record.path = newPath;
-	});
 	const folderSyncService = {
 		getFilePathForProject: vi.fn(async () => expectedPath),
 		resolveFileLocationConflict: vi.fn(async () => options.resolveAction ?? 'move'),
 	};
-	const plugin = {
-		fileMetadataService: {
-			updateFilePath,
-			deleteFileMetadata: vi.fn(async () => undefined),
-		},
-	};
+	const plugin = {};
 	const service = new ListLifecycleService(
 		app as unknown as App,
 		plugin as unknown as TickTickSync,
 		folderSyncService as never
 	);
-	return { service, app, updateFilePath, folderSyncService };
+	return { service, app, folderSyncService };
 }
 
 function activeProject(id = 'p1', name = 'My List'): IProject {
@@ -159,12 +160,12 @@ describe('ListLifecycleService restore', () => {
 	it('moves the archived file back to its normal location', async () => {
 		setupProject({ archived: true, syncPaused: true, archivedFromPath: 'Tasks/My List.md' });
 		setupArchiveFile();
-		const { service, app, updateFilePath, folderSyncService } = makeService();
+		const { service, app, folderSyncService } = makeService();
 
 		await service.handleListLifecycle([activeProject()]);
 
 		expect(app.fileManager.renameFile).toHaveBeenCalledWith(expect.any(TFile), 'Tasks/My List.md');
-		expect(updateFilePath).toHaveBeenCalledWith('Archived/My List.md', 'Tasks/My List.md');
+		expect(updateFilePathAndTasks).toHaveBeenCalledWith('Archived/My List.md', 'Tasks/My List.md');
 		expect(folderSyncService.resolveFileLocationConflict).not.toHaveBeenCalled();
 		expect(updateProjectState).toHaveBeenCalledWith('p1', {
 			archived: false,
@@ -173,6 +174,17 @@ describe('ListLifecycleService restore', () => {
 			archivedFromPath: undefined,
 			restoreSkipped: false,
 		});
+	});
+
+	it('restores a user-managed file to its recorded folder instead of the folder layout', async () => {
+		setupProject({ archived: true, syncPaused: true, archivedFromPath: 'Custom/My List.md' });
+		filesTable.push({ path: 'Archived/My List.md', defaultProjectId: 'p1', managedByPlugin: false });
+		vaultFiles.add('Archived/My List.md');
+		const { service, app } = makeService({ expectedPath: 'Tasks/My List.md' });
+
+		await service.handleListLifecycle([activeProject()]);
+
+		expect(app.fileManager.renameFile).toHaveBeenCalledWith(expect.any(TFile), 'Custom/My List.md');
 	});
 
 	it('asks the user when a file already exists at the restore target', async () => {

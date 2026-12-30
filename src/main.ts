@@ -28,6 +28,7 @@ import { MarkdownProcessor } from '@/query/MarkdownProcessor';
 import store from '@/store';
 import { DateMan } from '@/dateMan';
 import { NewFileMap } from '@/services/NewFileMap';
+import { TASK_STATUS, VAULT_ONLY_OPEN_CHECKBOX, getTaskStatusFromLineText, statusAfterCheckboxClick } from '@/taskStatus';
 
 //logging
 import log from '@/utils/logger';
@@ -43,7 +44,6 @@ import { FirstLoadCopy, originalDataPath, originalIsEnabled, settingsFromOrigina
 import { RecordRebuildService } from '@/fork/RecordRebuildService';
 
 //NEW: Repository layer
-import { FileMetadataService } from '@/repositories/FileMetadataService';
 import { TaskRepository } from '@/repositories/TaskRepository';
 import { FileTaskQueries } from '@/repositories/FileTaskQueries';
 import { TaskCache } from '@/repositories/TaskCache';
@@ -66,7 +66,6 @@ export default class TickTickSync extends Plugin {
 	readonly service: TickTickService = new TickTickService(this);
 	readonly taskParser: TaskParser = new TaskParser(this.app, this);
 	readonly fileOperation: FileOperation = new FileOperation(this.app, this);
-	readonly fileMetadataService: FileMetadataService = new FileMetadataService();
 	readonly dateMan: DateMan = new DateMan();
 	readonly tagService: TagService = new TagService();
 	// Brainforest fork: the task-to-note record follows the vault
@@ -111,10 +110,13 @@ export default class TickTickSync extends Plugin {
 	statusBar?: HTMLElement;
 	private syncIntervalId?: number;
 	private markdownProcessor?: MarkdownProcessor;
+	private unloaded = false;
 
 	async onload() {
 		this.app.workspace.onLayoutReady(async () => {
+			if (this.unloaded) return;
 			await this.waitForObsidianSync();
+			if (this.unloaded) return;
 			await this.pluginLoad();
 		});
 	}
@@ -124,9 +126,16 @@ export default class TickTickSync extends Plugin {
 	 * syncing before proceeding with plugin initialization.
 	 */
 	private async waitForObsidianSync(): Promise<void> {
+		type SyncService = {
+			isSyncing?: () => boolean;
+			on?: (event: string, handler: () => void) => unknown;
+			off?: (ref: unknown) => void;
+			offref?: (ref: unknown) => void;
+			syncing?: boolean;
+		};
 		const app = this.app as unknown as {
 			internalPlugins: { getPluginById(id: string): { enabled: boolean; instance?: unknown } | undefined };
-			sync?: { isSyncing?: () => boolean; on?: (event: string, handler: () => void) => void; syncing?: boolean };
+			sync?: SyncService;
 		};
 		const internalPlugins = app.internalPlugins;
 		if (!internalPlugins) return;
@@ -134,7 +143,7 @@ export default class TickTickSync extends Plugin {
 		const syncPlugin = internalPlugins.getPluginById('sync');
 		if (!syncPlugin?.enabled) return;
 
-		const syncService = app.sync ?? syncPlugin.instance as { isSyncing?: () => boolean; on?: (event: string, handler: () => void) => void; syncing?: boolean };
+		const syncService = app.sync ?? syncPlugin.instance as SyncService | undefined;
 		if (!syncService) return;
 
 		log.debug('Obsidian Sync detected, waiting for sync to complete...');
@@ -155,23 +164,37 @@ export default class TickTickSync extends Plugin {
 				return;
 			}
 
-			const poll = () => {
-				if (!isSyncing()) {
-					log.debug('Obsidian Sync finished, proceeding.');
-					resolve();
-					return;
-				}
-				window.setTimeout(poll, 500);
+			let done = false;
+			let pollId: number | undefined;
+			let detachStatusListener = () => {};
+			const finish = () => {
+				if (done) return;
+				done = true;
+				if (pollId !== undefined) window.clearInterval(pollId);
+				detachStatusListener();
+				resolve();
 			};
-			poll();
+
+			// registerInterval ensures the poll stops even if the plugin unloads
+			// while Obsidian Sync is still running.
+			pollId = this.registerInterval(
+				window.setInterval(() => {
+					if (this.unloaded || !isSyncing()) {
+						log.debug('Obsidian Sync finished, proceeding.');
+						finish();
+					}
+				}, 500)
+			);
 
 			try {
 				if (typeof syncService.on === 'function') {
-					syncService.on('status-change', () => {
-						if (!isSyncing()) {
-							resolve();
-						}
+					const ref = syncService.on('status-change', () => {
+						if (!isSyncing()) finish();
 					});
+					const off = syncService.off ?? syncService.offref;
+					if (typeof off === 'function') {
+						detachStatusListener = () => off.call(syncService, ref);
+					}
 				}
 			} catch {
 				// event listener not available, polling alone is fine
@@ -226,6 +249,7 @@ export default class TickTickSync extends Plugin {
 	// }
 
 	onunload() {
+		this.unloaded = true;
 		super.onunload();
 		// registerInterval handles cleanup of syncIntervalId automatically
 		//NEW: Cleanup event handler
@@ -497,7 +521,31 @@ export default class TickTickSync extends Plugin {
 			if (this.taskParser.isMarkdownTask(clickedText)) {
 				const taskId = this.taskParser.getTickTickId(clickedText);
 				if (taskId) {
-					if (bOpenTask) {
+					const localTask = await this.taskRepository.loadTaskById(taskId);
+					const { getPausedProjectIds } = await import('@/db/projects');
+					const pausedProjectIds = await getPausedProjectIds();
+					if (localTask?.projectId && pausedProjectIds.has(localTask.projectId)) {
+						log.debug(`Ignoring checkbox click for task ${taskId} in paused list ${localTask.projectId}`);
+						return;
+					}
+
+					// `target.checked` cannot distinguish DONE from CANCELLED,
+					// so combine it with the status rendered in the line.
+					const lineStatus = getTaskStatusFromLineText(clickedText);
+					const nextStatus = statusAfterCheckboxClick(bOpenTask, lineStatus);
+
+					// `[/]` is vault-only OPEN. Obsidian may render it as checked
+					// and toggle it back to `[ ]`; keep the in-progress marker
+					// unless the task was actually closed or marked won't do.
+					if (nextStatus === TASK_STATUS.OPEN && localTask?.checkboxCharacter === VAULT_ONLY_OPEN_CHECKBOX) {
+						await this.service.openTask(taskId);
+						await this.fileOperation.uncompleteTaskInTheFile(taskId);
+						return;
+					}
+
+					if (nextStatus === TASK_STATUS.WONT_DO) {
+						await this.service.abandonTask(taskId);
+					} else if (nextStatus === TASK_STATUS.COMPLETED) {
 						await this.service.closeTask(taskId);
 					} else {
 						await this.service.openTask(taskId);
@@ -509,7 +557,7 @@ export default class TickTickSync extends Plugin {
 						if (markDownView?.file) {
 							const fileMap = new NewFileMap(this.app, this, markDownView.file);
 							await fileMap.init();
-							await this.service.tickTickSync.handleTaskItem(clickedText, fileMap, line);
+							await this.service.handleTaskItem(clickedText, fileMap, line);
 						}
 					}
 				}
@@ -544,7 +592,7 @@ export default class TickTickSync extends Plugin {
 		}
 
 		const filepath = markDownView.file.path;
-		let defaultProjectName = await this.fileMetadataService.getDefaultProjectNameForFilepath(filepath);
+		let defaultProjectName = await this.fileTaskQueries.getDefaultProjectNameForFile(filepath);
 		if (!defaultProjectName) {
 			if (filepath.startsWith('Inbox')) {
 				defaultProjectName = 'Inbox';
@@ -806,6 +854,67 @@ export default class TickTickSync extends Plugin {
 				const { PauseResumeListModal } = await import('./modals/PauseResumeListModal');
 				new PauseResumeListModal(this.app, lists, async (list) => {
 					await this.listLifecycleService?.setListPaused(list.id, !list.paused);
+				}).open();
+			}
+		});
+
+		this.addCommand({
+			id: 'tts-create-list',
+			name: 'Create a TickTick list',
+			callback: async () => {
+				const { CreateListModal } = await import('./modals/CreateListModal');
+				const result = await new CreateListModal(this.app).showModal();
+				if (!result) return;
+				await this.listLifecycleService?.createList(result.name, result.folder);
+			}
+		});
+
+		this.addCommand({
+			id: 'tts-archive-list',
+			name: 'Archive a TickTick list',
+			callback: async () => {
+				const lists = (await this.listLifecycleService?.getActionableLists() ?? [])
+					.filter(list => !list.archived);
+				if (lists.length === 0) {
+					new Notice('No active lists available to archive.');
+					return;
+				}
+				const { ListPickerModal } = await import('./modals/ListPickerModal');
+				new ListPickerModal(this.app, lists, 'Select a list to archive', async (list) => {
+					await this.listLifecycleService?.archiveList(list.id);
+				}).open();
+			}
+		});
+
+		this.addCommand({
+			id: 'tts-restore-list',
+			name: 'Restore an archived TickTick list',
+			callback: async () => {
+				const lists = (await this.listLifecycleService?.getActionableLists() ?? [])
+					.filter(list => list.archived);
+				if (lists.length === 0) {
+					new Notice('No archived lists available to restore.');
+					return;
+				}
+				const { ListPickerModal } = await import('./modals/ListPickerModal');
+				new ListPickerModal(this.app, lists, 'Select a list to restore', async (list) => {
+					await this.listLifecycleService?.restoreList(list.id);
+				}).open();
+			}
+		});
+
+		this.addCommand({
+			id: 'tts-delete-list',
+			name: 'Delete a TickTick list',
+			callback: async () => {
+				const lists = await this.listLifecycleService?.getActionableLists() ?? [];
+				if (lists.length === 0) {
+					new Notice('No lists available to delete.');
+					return;
+				}
+				const { ListPickerModal } = await import('./modals/ListPickerModal');
+				new ListPickerModal(this.app, lists, 'Select a list to delete', async (list) => {
+					await this.listLifecycleService?.requestDeleteList(list.id);
 				}).open();
 			}
 		});

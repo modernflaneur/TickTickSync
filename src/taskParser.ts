@@ -9,6 +9,38 @@ import type { TagService } from '@/services/TagService';
 import { tasksTextToRRule, rruleToTasksText } from '@/utils/RecurrenceConverter';
 import { normalizeTrigger, parseReminderText, secondsToShorthand, triggerToSeconds } from '@/utils/ReminderConverter';
 import log from '@/utils/logger';
+import {
+	CHECKED_CHECKBOX_SOURCE,
+	CANCELLED_CHECKBOX_SOURCE,
+	TASK_CHECKBOX_CAPTURE_SOURCE,
+	TASK_CHECKBOX_SOURCE,
+	TASK_STATUS,
+	checkboxCharacterFromLineText,
+	checkboxForChecklistItemStatus,
+	checkboxForStatus,
+	checklistItemStatusFromCheckboxCharacter,
+	getTaskStatusFromLineText as parseTaskStatusFromLineText,
+	isClosedStatus,
+	isCancelledStatus,
+	isOpenStatus,
+	normalizeTaskStatus,
+	statusFromCheckboxAndCompletionDate
+} from '@/taskStatus';
+import {
+	DATAVIEW_PRIORITY_BY_TICKTICK,
+	DATAVIEW_PRIORITY_FIELD,
+	DATAVIEW_REPEAT_FIELD,
+	TASK_FORMAT,
+	TICKTICK_PRIORITY_BY_DATAVIEW,
+	formatDataviewField,
+	getDataviewFieldValue,
+	mergeUnknownDataviewFields,
+	mergeVaultMetadata,
+	normalizeTaskFormat,
+	stripDataviewMetadata,
+	stripEmojiVaultMetadata,
+	stripUnknownDataviewFields
+} from '@/taskFormat';
 
 const prioritySymbols = {
 	Highest: '🔺', High: '⏫', Medium: '🔼', Low: '🔽', Lowest: '⏬', None: ''
@@ -34,7 +66,7 @@ const keywords = {
 	TASK_COMPLETE: '✅',
 	RECURRENCE: '🔁',
 	REMINDER: '⏰',
-	ALL_TASK_EMOJI: '➕|⏳|🛫|📅|✅|❌|🔁|⏰',
+	ALL_TASK_EMOJI: '➕|⏳|🛫|📅|✅|❌|🔁|⏰|🆔|⛔|🏁|🔺|⏫|🔼|🔽|⏬',
 	// priorityIcons: "⏬|🔽|🔼|⏫|🔺",
 	priority: `\\s([\u{23EC}\u{1F53D}\u{1F53C}\u{23EB}\u{1F53A}])\\s`
 };
@@ -55,12 +87,10 @@ const completion_date_regex = `(${keywords.TASK_COMPLETE})\\s(\\d{4}-\\d{2}-\\d{
 const completion_date_strip_regex = `${keywords.TASK_COMPLETE}\\s\\d{4}-\\d{2}-\\d{2}(\\s*\\d{1,}:\\d{2}|)`;
 
 /*
-* Stolen from https://github.com/obsidian-tasks-group/obsidian-tasks/blob/main/src/Task/TaskRegularExpressions.ts
-* used without permission.
-* Will ask for forgiveness in the fullness of time.
-*
+* Adapted from https://github.com/obsidian-tasks-group/obsidian-tasks/blob/main/src/Task/TaskRegularExpressions.ts
+* Status characters now come from the shared status module so there is only
+* one definition of what a TickTickSync task checkbox can contain.
 * */
-const status_regex = '^\\s*(-|\\*)\\s+\\[(x| )\\]\\s';
 
 const indentationRegex = /^([\s\t>]*)/;
 
@@ -68,7 +98,7 @@ const indentationRegex = /^([\s\t>]*)/;
 const listMarkerRegex = /([-*+]|[0-9]+\.)/;
 
 // Matches a checkbox and saves the status character inside
-const checkboxRegex = /\[(.)\]/u;
+const checkboxRegex = new RegExp(TASK_CHECKBOX_CAPTURE_SOURCE, 'u');
 
 // Matches the rest of the task after the checkbox.
 const afterCheckboxRegex = / *(.*)/u;
@@ -85,7 +115,7 @@ const taskRegex = new RegExp(
 
 export const REGEX = {
 	//hopefully tighter find.
-	TickTick_TAG: new RegExp(`^[\\s]*[-] \\[[x ]\\] [\\s\\S]*${keywords.TickTick_TAG}[\\s\\S]*$`, 'i'),
+	TickTick_TAG: new RegExp(`^[\\s]*[-]\\s+${TASK_CHECKBOX_SOURCE}\\s+[\\s\\S]*${keywords.TickTick_TAG}[\\s\\S]*$`, 'i'),
 
 	TickTick_ID: /\[ticktick_id::\s*[\d\S]+\]/,
 	TickTick_ID_NUM: /\[ticktick_id::\s*(.*?)\s*\]/,
@@ -103,21 +133,22 @@ export const REGEX = {
 		REMOVE_DATE: new RegExp(due_date_strip_regex, 'gum'),
 		REMOVE_COMPLETION_DATE: new RegExp(completion_date_strip_regex, 'gmu'),
 		REMOVE_INLINE_METADATA: /%%\[\w+::\s*\w+\]%%/g,
-		REMOVE_RECURRENCE: /🔁\s+[^🔁➕⏳🛫📅✅❌⏰\n]+/gu,
-		REMOVE_REMINDER: /⏰\s+[^⏰➕⏳🛫📅✅❌🔁🔺⏫🔼🔽⏬\n]+/gu,
-		REMOVE_CHECKBOX: /^(-|\*)\s+\[(x|X| )\]\s/,
-		REMOVE_CHECKBOX_WITH_INDENTATION: /^([ \t]*)?(-|\*)\s+\[(x|X| )\]\s/,
+		REMOVE_RECURRENCE: /🔁\s+[^🔁➕⏳🛫📅✅❌⏰🆔⛔🏁🔺⏫🔼🔽⏬\n]+/gu,
+		REMOVE_REMINDER: /⏰\s+[^⏰➕⏳🛫📅✅❌🔁🔺⏫🔼🔽⏬🆔⛔🏁\n]+/gu,
+		REMOVE_CHECKBOX: new RegExp(`^(-|\\*)\\s+${TASK_CHECKBOX_SOURCE}\\s`),
+		REMOVE_CHECKBOX_WITH_INDENTATION: new RegExp(`^([ \\t]*)?(-|\\*)\\s+${TASK_CHECKBOX_SOURCE}\\s`),
 		REMOVE_TickTick_LINK: /\[link\]\(.*?\)/
 	}, //todo: this and remove_tags are redundant. Probably some of the other stuff to. Rationalize this lot.
 	ALL_TAGS: tag_regex,
-	TASK_CHECKBOX_CHECKED: /- \[(x|X)\] /,
-	TASK_INDENTATION: /^(\s{2,}|\t)(-|\*)\s+\[(x|X| )\]/,
+	TASK_CHECKBOX_CHECKED: new RegExp(`- ${CHECKED_CHECKBOX_SOURCE} `),
+	TASK_CHECKBOX_CANCELLED: new RegExp(`- ${CANCELLED_CHECKBOX_SOURCE} `),
+	TASK_INDENTATION: new RegExp(`^(\\s{2,}|\\t)(-|\\*)\\s+${TASK_CHECKBOX_SOURCE}`),
 	TAB_INDENTATION: /^(\t+)/, // TASK_PRIORITY: /\s!!([1-4])\s/,
 	TASK_PRIORITY: new RegExp(keywords.priority, 'u'),
 	priorityRegex: /^.*([🔺⏫🔼🔽⏬]).*$/u,
 	BLANK_LINE: /^\s*$/,
-	RECURRENCE_RULE: /🔁\s+([^🔁➕⏳🛫📅✅❌⏰]+?)(?=\s*[➕⏳🛫📅✅❌⏰]|\s*$)/u,
-	REMINDER_RULE: /⏰\s+([^⏰➕⏳🛫📅✅❌🔁🔺⏫🔼🔽⏬\n]+?)(?=\s*(?:[➕⏳🛫📅✅❌🔁⏰🔺⏫🔼🔽⏬]|#|%%|\[)|\s*$)/gu,
+	RECURRENCE_RULE: /🔁\s+([^🔁➕⏳🛫📅✅❌⏰🆔⛔🏁🔺⏫🔼🔽⏬]+?)(?=\s*[➕⏳🛫📅✅❌⏰🆔⛔🏁🔺⏫🔼🔽⏬]|\s*$)/u,
+	REMINDER_RULE: /⏰\s+([^⏰➕⏳🛫📅✅❌🔁🔺⏫🔼🔽⏬🆔⛔🏁\n]+?)(?=\s*(?:[➕⏳🛫📅✅❌🔁⏰🔺⏫🔼🔽⏬🆔⛔🏁]|#|%%|\[)|\s*$)/gu,
 	TickTick_EVENT_DATE: /(\d{4})-(\d{2})-(\d{2})/,
 	ITEM_LINE: /\[(.*?)\]\s*(.*?)\s*%%(.*?)%%/,
 	LINE_ITEM_ID: /%%(?!\[ticktick_id::\s)[a-f0-9]{24}%%/g
@@ -134,14 +165,16 @@ export class TaskParser {
 	}
 
 	//convert a task object to a task line.
-	async convertTaskToLine(task: ITask, numTabs: number): Promise<string> {
+	//When sourceLineText is supplied (an update/rewrite of an existing line),
+	//inline fields TickTickSync does not model are carried over verbatim.
+	async convertTaskToLine(task: ITask, numTabs: number, sourceLineText?: string): Promise<string> {
 
 		const tabs = '\t'.repeat(numTabs);
 		let resultLine = tabs;
 
 		task.title = this.stripOBSUrl(task.title);
 
-		resultLine += `- [${task.status > 0 ? 'x' : ' '}] ${task.title}`;
+		resultLine += `- [${checkboxForStatus(task.status, task.checkboxCharacter)}] ${task.title}`;
 
 
 		//add Tags
@@ -171,7 +204,11 @@ export class TaskParser {
 			const recurrenceText = rruleToTasksText(task.repeatFlag);
 			if (recurrenceText) {
 				const suffix = task.repeatFrom === 'completedDate' ? ' when done' : '';
-				resultLine += ` ${keywords.RECURRENCE} ${recurrenceText}${suffix}`;
+				if (normalizeTaskFormat(getSettings().taskFormat) === TASK_FORMAT.DATAVIEW) {
+					resultLine += ` ${formatDataviewField(DATAVIEW_REPEAT_FIELD, `${recurrenceText}${suffix}`)}`;
+				} else {
+					resultLine += ` ${keywords.RECURRENCE} ${recurrenceText}${suffix}`;
+				}
 			}
 		}
 
@@ -193,7 +230,12 @@ export class TaskParser {
 			resultLine = this.addItems(resultLine, task.items, numTabs);
 		}
 
-		return resultLine;
+		resultLine = mergeVaultMetadata(
+			resultLine,
+			sourceLineText,
+			normalizeTaskFormat(getSettings().taskFormat)
+		);
+		return mergeUnknownDataviewFields(resultLine, sourceLineText);
 	}
 
 	stripOBSUrl(title: string | undefined): string {
@@ -257,6 +299,19 @@ export class TaskParser {
 		return { reminders, clear: false };
 	}
 
+	/**
+	 * Recurrence text from either the emoji (`🔁 every day`) or Dataview
+	 * (`[repeat:: every day]`) format.
+	 */
+	getRecurrenceTextFromLine(lineText: string): string | null {
+		const dataviewRepeat = getDataviewFieldValue(lineText, DATAVIEW_REPEAT_FIELD);
+		if (dataviewRepeat) {
+			return dataviewRepeat;
+		}
+		const match = lineText.match(REGEX.RECURRENCE_RULE);
+		return match ? match[1].trim() : null;
+	}
+
 	//True when the reminder sets (by trigger value) differ between the line task
 	//and the last-known state. Triggers are compared in their normalized form,
 	//so `TRIGGER:PT35M` (as written in a line) matches `TRIGGER:-PT35M` (as
@@ -308,13 +363,25 @@ export class TaskParser {
 	getTaskContentFromLineText(lineText: string) {
 		let taskContent = lineText.replace(REGEX.TASK_CONTENT.REMOVE_INLINE_METADATA, '')
 			.replace(REGEX.TASK_CONTENT.REMOVE_TickTick_LINK, '')
-			.replace(REGEX.TASK_CONTENT.REMOVE_PRIORITY, '')
+			.replace(REGEX.TASK_CONTENT.REMOVE_PRIORITY, '');
+
+		// 🆔 / ⛔ / 🏁 are Tasks metadata, never part of the TickTick title.
+		// Strip them before recurrence so `🔁 ... 🏁 delete` can't absorb them.
+		taskContent = stripEmojiVaultMetadata(taskContent);
+
+		taskContent = taskContent
 			.replace(REGEX.TASK_CONTENT.REMOVE_RECURRENCE, '')
 			.replace(REGEX.TASK_CONTENT.REMOVE_REMINDER, '')
 			.replace(REGEX.TASK_CONTENT.REMOVE_TAGS, ' ')
 			.replace(REGEX.TASK_CONTENT.REMOVE_CHECKBOX, '')
-			.replace(REGEX.TASK_CONTENT.REMOVE_CHECKBOX_WITH_INDENTATION, '')
-			.replace(REGEX.TASK_CONTENT.REMOVE_SPACE, '');
+			.replace(REGEX.TASK_CONTENT.REMOVE_CHECKBOX_WITH_INDENTATION, '');
+
+		// Dataview fields are line metadata, not part of the task title. This
+		// includes fields we do not model: they are preserved on the line, but
+		// must never leak into the TickTick title.
+		taskContent = stripDataviewMetadata(taskContent);
+		taskContent = stripUnknownDataviewFields(taskContent);
+		taskContent = taskContent.replace(REGEX.TASK_CONTENT.REMOVE_SPACE, '');
 
 		taskContent = this.stripOBSUrl(taskContent);
 		taskContent = this.plugin.dateMan?.stripDatesFromLine(taskContent) ?? taskContent;
@@ -366,7 +433,9 @@ export class TaskParser {
 				let display: string;
 				if (tagSvc) {
 					// Try hierarchical display (parent/child) first
-					const hierarchical = tagSvc.resolveHierarchicalLabel(tag);
+					const hierarchical = Object.keys(vaultTags).length > 0
+						? tagSvc.resolveHierarchicalLabel(tag, vaultTags)
+						: tagSvc.resolveHierarchicalLabel(tag);
 					if (hierarchical) {
 						display = hierarchical.trim();
 					} else {
@@ -461,8 +530,8 @@ export class TaskParser {
 
 		const allDatesStruct = this.plugin.dateMan?.parseDates(textWithoutIndentation);
 
-		const recurrenceMatch = textWithoutIndentation.match(REGEX.RECURRENCE_RULE);
-		const recurrenceResult = recurrenceMatch ? tasksTextToRRule(recurrenceMatch[1]) : null;
+		const recurrenceText = this.getRecurrenceTextFromLine(textWithoutIndentation);
+		const recurrenceResult = recurrenceText ? tasksTextToRRule(recurrenceText) : null;
 
 		const reminderResult = this.getRemindersFromLine(textWithoutIndentation);
 
@@ -528,41 +597,35 @@ export class TaskParser {
 
 				if (isProjectTag) {
 					// Treat as simple tag — don't create hierarchy
-					if (!tagSvc.isKnownTag(raw)) {
-						const name = raw.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
-						tagsToCreate.push({ label: raw, name, parent: null });
+					const preferredName = raw.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
+					const resolvedTopLevel = tagSvc.resolveTopLevelName(raw, preferredName);
+					if (!resolvedTopLevel.known) {
+						tagsToCreate.push({ label: raw, name: resolvedTopLevel.name, parent: null });
 					}
 				} else {
 					const parts = this.effectiveTagForHierarchy(raw).split('/');
 					if (parts.length === 1) {
 						// Simple tag (no hierarchy)
-						if (!tagSvc.isKnownTag(raw)) {
-							const name = raw.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
-							tagsToCreate.push({ label: raw, name, parent: null });
-						}
-					} else if (parts.length === 2) {
-						// Two-level hierarchy: ensure parent and child tags exist
-						const parentLabel = parts[0];
-						const childLabel = parts[1];
-						const parentName = parentLabel.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
-						const childName = childLabel.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
-						if (!tagSvc.isKnownTag(parentLabel)) {
-							tagsToCreate.push({ label: parentLabel, name: parentName, parent: null });
-						}
-						if (!tagSvc.isKnownTag(childLabel)) {
-							tagsToCreate.push({ label: childLabel, name: childName, parent: parentName });
+						const preferredName = raw.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
+						const resolvedTopLevel = tagSvc.resolveTopLevelName(raw, preferredName);
+						if (!resolvedTopLevel.known) {
+							tagsToCreate.push({ label: raw, name: resolvedTopLevel.name, parent: null });
 						}
 					} else {
-						// More than 2 levels: preserve hierarchy in label, flatten name for TickTick
+						// TickTick supports two hierarchy levels: a top-level parent and
+						// one child (deeper levels are joined into the child's label/name).
 						const parentLabel = parts[0];
-						const childLabel = parts.slice(1).join('/');
-						const parentName = parentLabel.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
-						const childName = parts.slice(1).join('-').toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
-						if (!tagSvc.isKnownTag(parentLabel)) {
+						const childLabel = parts.length === 2 ? parts[1] : parts.slice(1).join('/');
+						const preferredParentName = parentLabel.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
+						const resolvedParent = tagSvc.resolveTopLevelName(parentLabel, preferredParentName);
+						const parentName = resolvedParent.name;
+						const preferredChildName = parts.slice(1).join('-').toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
+						if (!resolvedParent.known) {
 							tagsToCreate.push({ label: parentLabel, name: parentName, parent: null });
 						}
-						if (!tagSvc.isKnownTag(childLabel)) {
-							tagsToCreate.push({ label: childLabel, name: childName, parent: parentName });
+						const resolvedChild = tagSvc.resolveChildNameForParent(childLabel, preferredChildName, parentName);
+						if (!resolvedChild.known) {
+							tagsToCreate.push({ label: childLabel, name: resolvedChild.name, parent: parentName });
 						}
 					}
 				}
@@ -582,9 +645,17 @@ export class TaskParser {
 		if (tagSvc) {
 			tags = rawTags.map(raw => {
 				const parts = this.effectiveTagForHierarchy(raw).split('/');
-				if (parts.length === 1) return tagSvc.resolveToName(raw);
-				if (parts.length === 2) return tagSvc.resolveToName(parts[1]);
-				return tagSvc.resolveToName(parts.slice(1).join('-'));
+				if (parts.length === 1) {
+					const preferredName = raw.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
+					return tagSvc.resolveTopLevelName(raw, preferredName).name;
+				}
+				const parentLabel = parts[0];
+				const childLabel = parts.length === 2 ? parts[1] : parts.slice(1).join('/');
+				const preferredParentName = parentLabel.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
+				const parentName = tagSvc.resolveTopLevelName(parentLabel, preferredParentName).name;
+				const preferredChildName = (parts.length === 2 ? parts[1] : parts.slice(1).join('-'))
+					.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-');
+				return tagSvc.resolveChildNameForParent(childLabel, preferredChildName, parentName).name;
 			});
 		} else {
 			tags = rawTags.map(raw => raw.toLowerCase().replace(/[/\s]+/g, '-').replace(/-+/g, '-'));
@@ -618,7 +689,20 @@ export class TaskParser {
 			log.error('Converting line to Object, could not find project Id: ', title);
 		}
 
-		const isCompleted = this.isTaskCheckboxChecked(textWithoutIndentation);
+		const checkboxCharacter = checkboxCharacterFromLineText(textWithoutIndentation);
+		const checkboxStatus = parseTaskStatusFromLineText(textWithoutIndentation) ?? TASK_STATUS.OPEN;
+		const hasCompletionDate = !!(allDatesStruct?.completedTime?.isoDate || allDatesStruct?.cancelled_date?.isoDate);
+		// Older plugin versions wrote won't-do tasks as `[ ] … ✅`. Treat that
+		// combination as CANCELLED so scanning the file never reopens a task
+		// that TickTick still considers won't do. `[/]` is a vault-only OPEN
+		// marker and never inherits a completion date.
+		const lineStatus = statusFromCheckboxAndCompletionDate(checkboxStatus, hasCompletionDate, checkboxCharacter);
+		// TickTick stores one completion timestamp for both completed and
+		// won't-do tasks. Tasks writes it as ✅ for DONE and ❌ for CANCELLED,
+		// but old cache records may have the date under either key.
+		const lineCompletedTime = isCancelledStatus(lineStatus)
+			? (allDatesStruct?.cancelled_date?.isoDate || allDatesStruct?.completedTime?.isoDate)
+			: (allDatesStruct?.completedTime?.isoDate || allDatesStruct?.cancelled_date?.isoDate);
 
 		const priority = this.getTaskPriority(textWithoutIndentation);
 
@@ -630,6 +714,7 @@ export class TaskParser {
 		const task: ITask = {
 			id: TickTick_id || '',
 			projectId: projectId ?? '',
+			checkboxCharacter: checkboxCharacter ?? undefined,
 			title: title.trim() + (taskURL ? ' ' + taskURL : ''),
 			content: content ? content : '',
 			desc: description ? description : '',
@@ -645,12 +730,12 @@ export class TaskParser {
 			lineHash: '',
 			dueDate: allDatesStruct?.dueDate?.isoDate || '',
 			startDate: actualStartDate || '',
-			completedTime: allDatesStruct?.completedTime?.isoDate || '',
+			completedTime: lineCompletedTime || '',
 			isAllDay: allDatesStruct?.isAllDay || false,
 			tags: tags || [],
 			priority: Number(priority),
 			modifiedTime: this.plugin.dateMan?.formatDateToISO(new Date()) || '',
-			status: isCompleted ? 2 : 0, //Status: 0 is no completed. Anything else is completed.
+			status: lineStatus,
 			timeZone: timeZone,
 			repeatFlag: recurrenceResult?.repeatFlag || '',
 			repeatFrom: recurrenceResult?.repeatFrom,
@@ -833,12 +918,11 @@ export class TaskParser {
 	}
 
 	isTaskOpen(line: string) {
-		let result = new RegExp(status_regex, 'gmi').exec(line);
-		if (result) {
-			return (result[2].search(/[xX]/) < 0);
-		} else {
+		const status = parseTaskStatusFromLineText(line);
+		if (status === null) {
 			throw new Error(`Status not found in line: ${line}`);
 		}
+		return isOpenStatus(status);
 	}
 
 
@@ -848,9 +932,18 @@ export class TaskParser {
 		return tags.map(tag => tag[0].replace(/^[\s]*#/, ''));
 	}
 
-	//get checkbox status
+	// True for either closed Tasks state (DONE or CANCELLED).
 	isTaskCheckboxChecked(lineText: string) {
-		return (REGEX.TASK_CHECKBOX_CHECKED.test(lineText));
+		return isClosedStatus(parseTaskStatusFromLineText(lineText));
+	}
+
+	isTaskCheckboxCancelled(lineText: string) {
+		return REGEX.TASK_CHECKBOX_CANCELLED.test(lineText);
+	}
+
+	// TickTick status represented by a markdown task line.
+	getTaskStatusFromLineText(lineText: string): number {
+		return parseTaskStatusFromLineText(lineText) ?? TASK_STATUS.OPEN;
 	}
 
 	//task content compare
@@ -884,11 +977,9 @@ export class TaskParser {
 
 	//task status compare
 	isStatusChanged(lineTask: Record<string, unknown>, TickTickTask: Record<string, unknown>) {
-		//Whether status is modified?
-		const statusModified = (lineTask.status === TickTickTask.status);
-		//log.debug(lineTask)
-		//log.debug(TickTickTask)
-		return (!statusModified);
+		const lineStatus = normalizeTaskStatus(lineTask.status as number | undefined);
+		const cachedStatus = normalizeTaskStatus(TickTickTask.status as number | undefined);
+		return lineStatus !== cachedStatus;
 	}
 
 	isParentIdChanged(lineTask: ITask, TickTickTask: ITask): boolean {
@@ -916,7 +1007,7 @@ export class TaskParser {
 		if (lineTask.projectId !== TickTickTask.projectId) {
 			log.debug('Project ID changed: ', lineTask.projectId, TickTickTask.projectId);
 			//make sure that they're not in a non-project file.
-			const taskFile = await this.plugin.fileMetadataService.getFilepathForTask(TickTickTask.id);
+			const taskFile = await this.plugin.fileTaskQueries.getFilepathForTask(TickTickTask.id);
 			if (taskFile) {
 				// log.debug('Task file: ', taskFile);
 				const hasADefaultProject = await this.plugin.fileTaskQueries.filepathHasDefaultProjectID(taskFile)
@@ -999,6 +1090,14 @@ export class TaskParser {
 
 	// Task priority from 0 (none) to 4 (urgent).
 	getTaskPriority(lineText: string) {
+		const dataviewPriority = getDataviewFieldValue(lineText, DATAVIEW_PRIORITY_FIELD);
+		if (dataviewPriority) {
+			const tickTickPriority = TICKTICK_PRIORITY_BY_DATAVIEW[dataviewPriority.toLowerCase()];
+			if (tickTickPriority !== undefined) {
+				return String(tickTickPriority);
+			}
+		}
+
 		let priority = '0';
 		const priorityMatch = lineText.match(REGEX.priorityRegex);
 		if (priorityMatch !== null) {
@@ -1014,7 +1113,7 @@ export class TaskParser {
 
 	//remove task indentation
 	removeTaskIndentation(text: string): string {
-		const regex = /^([ \t]*)?- \[(x| )\] /;
+		const regex = new RegExp(`^([ \\t]*)?- ${TASK_CHECKBOX_CAPTURE_SOURCE} `);
 		return text.replace(regex, '- [$2] ');
 	}
 
@@ -1087,9 +1186,10 @@ export class TaskParser {
 
 		let checkBox = matches[3] || '';
 
-		//Anything other than 'x' is a not done state. Deal with it accordingly.
+		// Checklist items have no won't-do state in TickTick, so a cancelled
+		// checkbox closes the item just like a done checkbox.
 		//https://publish.obsidian.md/tasks/Getting+Started/Statuses
-		const status = checkBox.toLowerCase() == 'x';
+		const status = checklistItemStatusFromCheckboxCharacter(checkBox);
 		let description = matches[4] || '';
 		description = description.replace(taskIDRegex, '');
 		let indent = matches[1] ? matches[1].length : 0;
@@ -1187,7 +1287,7 @@ export class TaskParser {
 	private addItems(resultLine: string, items: ITaskItem[], numTabs: number): string {
 		//TODO count indentations?
 		items.forEach(item => {
-			let completion = item.status > 0 ? '- [x]' : '- [ ]';
+			let completion = `- [${checkboxForChecklistItemStatus(item.status)}]`;
 			// When Full Vault Sync is enabled, we can't tell the difference between items and subtasks
 			// everything is a subtask
 			// TODO: in the fullness of time, see if there's a way to differentiate.
@@ -1272,7 +1372,7 @@ export class TaskParser {
 			const text = matches[2] ?? '';
 			const id = matches[3] ?? '';
 
-			const itemStatus = status === 'x' ? 2 : 0;
+			const itemStatus = checklistItemStatusFromCheckboxCharacter(status);
 
 			item = {
 				id, title: text, status: itemStatus
@@ -1283,7 +1383,15 @@ export class TaskParser {
 	}
 
 	private addPriorityToLine(resultLine: string, task: ITask) {
-		let priority = this.translateTickTickToObsidian(task.priority);
+		if (normalizeTaskFormat(getSettings().taskFormat) === TASK_FORMAT.DATAVIEW) {
+			const dataviewPriority = DATAVIEW_PRIORITY_BY_TICKTICK[task.priority];
+			if (dataviewPriority) {
+				resultLine = `${resultLine} ${formatDataviewField(DATAVIEW_PRIORITY_FIELD, dataviewPriority)}`;
+			}
+			return resultLine;
+		}
+
+		const priority = this.translateTickTickToObsidian(task.priority);
 		if (priority != null) {
 			// log.debug("task pri: ", task.priority, " emoji num: ", priority, priorityEmojis[priority])
 			// log.debug("task pri: ", task.priority, " emoji num: ", priority)

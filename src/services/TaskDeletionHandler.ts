@@ -13,9 +13,11 @@ import { App, MarkdownView, Notice, TFile, TFolder } from 'obsidian';
 import type TickTickSync from '@/main';
 import type { ITask } from '@/api/types/Task';
 import { FileTaskQueries } from '@/repositories/FileTaskQueries';
+import { deleteFileAndClearTasks } from '@/db/files';
 import { TaskDeletionModal } from '@/modals/TaskDeletionModal';
 import { getSettings } from '@/settings';
 import log from '@/utils/logger';
+import { TASK_ID_MARKER_SOURCE, taskIdMarkerSource } from '@/taskFormat';
 
 export class TaskDeletionHandler {
 	private app: App;
@@ -94,7 +96,7 @@ export class TaskDeletionHandler {
 	 */
 	private async findMissingTaskIds(currentContent: string, filePath: string): Promise<string[]> {
 		// Extract all taskIds currently in the file
-		const regex = /%%\[ticktick_id::\s*([a-zA-Z0-9]+)\]%%/gi;
+		const regex = new RegExp(TASK_ID_MARKER_SOURCE, 'gi');
 		const matches = currentContent.matchAll(regex);
 		const existingTaskIds = new Set([...matches].map((match) => match[1].toLowerCase()));
 
@@ -135,7 +137,7 @@ export class TaskDeletionHandler {
 	 */
 	private async findTaskInVault(taskId: string, excludeFilePath: string): Promise<string | undefined> {
 		const allMarkdownFiles = this.app.vault.getMarkdownFiles();
-		const taskIdPattern = new RegExp(`%%\\[ticktick_id::\\s*${taskId}\\]%%`, 'i');
+		const taskIdPattern = new RegExp(taskIdMarkerSource(taskId), 'i');
 
 		for (const file of allMarkdownFiles) {
 			// Skip the file we're checking deletions from
@@ -323,7 +325,7 @@ export class TaskDeletionHandler {
 		}
 
 		// Clean up file metadata
-		await this.plugin.fileMetadataService?.deleteFileMetadata(filepath);
+		await deleteFileAndClearTasks(filepath);
 	}
 
 	/**

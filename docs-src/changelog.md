@@ -4,6 +4,27 @@
 
 ## Notable Changes
 
+### 2.0.18 → 2.0.19 — Per-Vault Login Sessions & TickTick Client Update { #2.0.19 }
+
+- **Independent login sessions per vault** — SSO/web ("Login with TickTick") and Regular Login now keep each vault's cookies and Electron login session separate by vault and home server, so signing in with one account no longer switches other vaults to it (#379).
+- **Log out of a vault** — a **Log out** button in Settings → Access Control clears this vault's token, inbox ID, checkpoint, stored cookie and web login session without affecting other vaults.
+- **Account switch confirmation** — signing in to a different TickTick account asks for confirmation before replacing the current vault's credentials; cancelling keeps the existing login. When already signed in, **Login with TickTick** clears that vault's cached web session and requires a deliberate sign-in instead of silently reusing the old one.
+- **Updated TickTick web client identity** 
+
+### 2.0.17 → 2.0.18 Minor Code Enhancements { #2.0.18 }
+
+- **Centralize Regex Evaluation** — Eliminate the possibility of change drifts.
+- **Resolve Lint Issues** — Address Obsidian lint issues
+
+### 2.0.16 → 2.0.17 — List Management, Dataview Format & Status Support { #2.0.17 }
+
+- **Manage lists from Obsidian** — create, archive, restore and delete TickTick lists with the new **Create a TickTick list**, **Archive a TickTick list**, **Restore an archived TickTick list** and **Delete a TickTick list** commands, or by right-clicking in the file explorer. Deleting always asks for confirmation first. See [Lists and Folders](lists-and-folders.md).
+- **Create lists in folders** — the create dialog can place the list file in a vault folder, and the list is created inside the matching TickTick folder (created first if missing). TickTick only supports one folder level, so for a nested vault folder you're warned that the deepest folder name becomes the TickTick folder while the full local path is still created. Files you place yourself stay where you put them during later folder reorganizations, and their tasks keep syncing to that file.
+- **Dataview task format** — choose **Tasks Emoji Format** or **Tasks Dataview Format** under **Settings → TickTickSync → Task format**. Both formats are always read, so a vault can move to the new format gradually; writing follows the selected format. Dates, priority and recurrence convert either way, and Tasks-only fields (`🆔`/`[id::]`, `⛔`/`[dependsOn::]`, `🏁`/`[onCompletion::]`) plus unknown Dataview fields are preserved on the task line. See [Task Format](task-format.md).
+- **"Won't do" status is supported** — tasks marked won't do in TickTick now appear as cancelled `[-]` tasks with their `❌` date in Obsidian, and marking a task `[-]` in Obsidian marks it won't do in TickTick.
+- **"In Progress" is preserved** — the Tasks checkbox `[/]` is kept as a vault-only state while the task is open in TickTick; it survives syncs and is replaced only when the task is closed or marked won't do. Cancelled checklist items are shown as completed.
+- General stability and performance improvements
+
 ### 2.0.15 → 2.0.16 — Archived & Deleted List Handling { #2.0.16 }
 
 - **Pause a list manually at any time** — pause or resume any active list from **Sync Control → List lifecycle → Paused lists** or with the **Pause or resume a list** command. Paused lists are not synced in either direction, disappear from project dropdowns, and their files stay where they are. Edits made to tasks while a list is paused are kept in the file and sync on the next scheduled or manual sync after you resume it.

@@ -23,7 +23,7 @@ vi.mock('@/db/dexie', () => ({
 	},
 }));
 vi.mock('@/db/projects', () => ({ getPausedProjectIds: vi.fn().mockResolvedValue(new Set()) }));
-vi.mock('@/db/files', () => ({ getFile: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('@/db/files', () => ({ getFile: vi.fn().mockResolvedValue(undefined), getFilepathForProjectId: vi.fn(async () => 'Tasks/List 1.md') }));
 vi.mock('@/settings', () => ({
 	getSettings: vi.fn(() => ({ SyncTag: '', SyncProject: '', tagAndOr: 1, defaultProjectId: 'inbox', keepProjectFolders: false, inboxID: 'inbox' })),
 }));
@@ -50,7 +50,6 @@ describe('VaultSyncCoordinator placement (Brainforest fork)', () => {
 		};
 		const plugin = {
 			recordRebuild: { noteFor },
-			fileMetadataService: { getFilepathForProjectId: vi.fn().mockResolvedValue('Tasks/List 1.md') },
 		};
 		coordinator = new VaultSyncCoordinator(app as never, plugin as never, undefined);
 		vi.mocked(db.projects.toArray).mockResolvedValue([{ id: 'list-1', project: { id: 'list-1' } }] as never);

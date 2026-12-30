@@ -1,14 +1,17 @@
 'use strict';
 import { Platform, requestUrl, type RequestUrlParam, type RequestUrlResponse } from 'obsidian';
 import ObjectID from 'bson-objectid';
-import type { IProjectGroup } from './types/ProjectGroup';
-import type { IProject, ISections } from './types/Project';
+import type { IProjectGroup, IProjectGroupCreateResult } from './types/ProjectGroup';
+import type { IProject, IProjectBatchResult, IProjectCreateResult, ISections } from './types/Project';
+import type { ITickTickErrorPayload } from './errors';
 import type { ITask } from './types/Task';
 import type { ITag } from './types/Tag';
 import { API_ENDPOINTS } from './utils/get-api-endpoints';
 import log from '@/utils/logger';
 import { getSettings, updateSettings } from '@/settings';
 import { normalizeTrigger } from '@/utils/ReminderConverter';
+import { normalizeTaskStatus } from '@/taskStatus';
+import { clearCookieHeader, readCookieHeader, writeCookieHeader } from '@/utils/login/session-storage';
 
 const _userAgent = window['navigator']['userAgent'];
 
@@ -17,7 +20,9 @@ const {
 	updateTaskEndPoint,
 	allProjectGroupsEndPoint,
 	allProjectsEndPoint,
+	projectEndPoint,
 	updateProjectEndPoint,
+	batchProjectGroupEndPoint,
 	allTasksEndPoint,
 	allTagsEndPoint,
 	batchTagEndPoint,
@@ -38,6 +43,7 @@ interface IoptionsProps {
 	password?: string;
 	baseUrl?: string;
 	checkPoint?: number;
+	cookieStorageKey?: string;
 }
 
 export interface IBatch {
@@ -69,6 +75,7 @@ export class Tick {
 	loginUrl: string;
 	cookies: string[] = [];
 	cookieHeader: string = '';
+	cookieStorageKey: string = 'TTS_Cookies';
 	ticktickServer: string = 'ticktick.com';
 	protocol: string = 'https://';
 	apiProtocol: string = 'https://api.';
@@ -77,10 +84,13 @@ export class Tick {
 	private userAgent: string;
 	private deviceAgent: string;
 
-	constructor({ username, password, baseUrl, token, checkPoint }: IoptionsProps) {
+	constructor({ username, password, baseUrl, token, checkPoint, cookieStorageKey }: IoptionsProps) {
 		this.username = username;
 		this.password = password;
 		this.token = token;
+		if (cookieStorageKey) {
+			this.cookieStorageKey = cookieStorageKey;
+		}
 		this.inboxProperties = {
 			id: '', sortOrder: 0
 		};
@@ -117,6 +127,19 @@ export class Tick {
 
 	get inboxId(): string {
 		return this.inboxProperties.id;
+	}
+
+	/** Persist a cookie header explicitly for this vault, e.g. from a harvested login cookie. */
+	setCookieHeader(header: string, persist = true): void {
+		this.cookieHeader = header;
+		if (persist) writeCookieHeader(this.cookieStorageKey, header);
+	}
+
+	/** Clear in-memory and stored cookies for this vault (used by logout). */
+	clearCookieHeader(): void {
+		this.cookies = [];
+		this.cookieHeader = '';
+		clearCookieHeader(this.cookieStorageKey);
 	}
 
 	private _lastError: unknown;
@@ -310,6 +333,132 @@ export class Tick {
 		}
 	}
 
+	/**
+	 * Create a new list. TickTick returns the new project (id/name) but not its
+	 * etag; that arrives with the next batch/check response.
+	 */
+	async createProject(
+		name: string,
+		sortOrder: number = -Date.now() * 1024,
+		groupId?: string
+	): Promise<IProjectCreateResult | null> {
+		const trimmed = name.trim();
+		if (!trimmed) {
+			throw new Error('A list name is required to create a project.');
+		}
+		try {
+			const payload = {
+				name: trimmed,
+				color: null,
+				groupId: groupId ?? null,
+				sortOrder,
+				inAll: true,
+				muted: false,
+				teamId: null,
+				kind: 'TASK',
+				viewMode: 'list',
+				showType: 1,
+				reminderType: 1,
+				openToTeam: false,
+				isOwner: true,
+			};
+			const url = `${this.apiUrl}/${projectEndPoint}`;
+			const response = await this.makeRequest('Create Project', url, 'POST', payload);
+			if (response && typeof response === 'object') {
+				const errorPayload = response as ITickTickErrorPayload;
+				// TickTick reports quota and validation failures in the body. Some
+				// of them arrive with HTTP 200, where makeRequest has no chance to
+				// record an error, so keep the payload for the caller.
+				if (typeof errorPayload.errorCode === 'string' || typeof errorPayload.errorMessage === 'string') {
+					this._lastError = {
+						operation: 'Create Project',
+						statusCode: undefined,
+						errorMessage: errorPayload,
+					};
+					return null;
+				}
+				if ('id' in response) {
+					return response as IProjectCreateResult;
+				}
+			}
+			return null;
+		} catch (e) {
+			log.error('Create Project failed: ', e);
+			this.setError('Create Project', null, e);
+			return null;
+		}
+	}
+
+	/**
+	 * Create a TickTick folder (project group) so a list can be created inside
+	 * it. TickTick has no dedicated create endpoint: the web client sends the
+	 * group as an `add` entry in batch/projectGroup, with a client-generated id,
+	 * then uses that id as the project's `groupId`.
+	 */
+	async createProjectGroup(
+		name: string,
+		sortOrder: number = -Date.now() * 1024,
+		id?: string
+	): Promise<IProjectGroupCreateResult | null> {
+		const trimmed = name.trim();
+		if (!trimmed) {
+			throw new Error('A folder name is required to create a project group.');
+		}
+		const groupId = id ?? ObjectID().toHexString();
+		try {
+			const payload = {
+				add: [{
+					showAll: true,
+					open: false,
+					name: trimmed,
+					sortOrder,
+					teamId: null,
+					listType: 'group',
+					sortType: '',
+					id: groupId,
+				}],
+				update: [],
+				delete: [],
+			};
+			const url = `${this.apiUrl}/${batchProjectGroupEndPoint}`;
+			const response = await this.makeRequest('Create Project Group', url, 'POST', payload);
+			if (response && typeof response === 'object') {
+				// Quota/validation failures can arrive in the body with HTTP 200,
+				// or per-entry in id2error. Keep the payload so callers can explain
+				// the failure instead of silently leaving the folder uncreated.
+				const errorPayload = response as ITickTickErrorPayload;
+				if (typeof errorPayload.errorCode === 'string' || typeof errorPayload.errorMessage === 'string') {
+					this._lastError = {
+						operation: 'Create Project Group',
+						statusCode: undefined,
+						errorMessage: errorPayload,
+					};
+					return null;
+				}
+				const batch = response as IProjectBatchResult;
+				const perGroupError = batch.id2error?.[groupId];
+				if (perGroupError !== undefined) {
+					this._lastError = {
+						operation: 'Create Project Group',
+						statusCode: undefined,
+						errorMessage: perGroupError,
+					};
+					return null;
+				}
+				return {
+					id: groupId,
+					name: trimmed,
+					etag: batch.id2etag?.[groupId],
+				};
+			}
+			return null;
+		} catch (e) {
+			log.error('Create Project Group failed: ', e);
+			this.setError('Create Project Group', null, e);
+			return null;
+		}
+	}
+
 	async updateProject(project: IProject): Promise<unknown> {
 		try {
 			const updatePayload: UpdatePayload = {
@@ -328,9 +477,82 @@ export class Tick {
 				return null;
 			}
 		} catch (e) {
-			log.error('Get Project Sections failed: ', e);
-			this.setError('Get Project Sections', null, e);
-			return [];
+			log.error('Update project failed: ', e);
+			this.setError('Update project', null, e);
+			return null;
+		}
+	}
+
+	/**
+	 * Archive a list. TickTick models this as a project update with
+	 * closed:true, not as a separate endpoint, and expects the current etag.
+	 */
+	async archiveProject(project: IProject): Promise<IProjectBatchResult | null> {
+		return this.setProjectClosed(project, true);
+	}
+
+	/**
+	 * Restore an archived list. The update sets closed:false and adds
+	 * fromClosed:true, which the web client only sends on restore.
+	 */
+	async restoreProject(project: IProject): Promise<IProjectBatchResult | null> {
+		return this.setProjectClosed(project, false);
+	}
+
+	/**
+	 * Delete a list outright. This is a batch/project delete keyed by id and
+	 * does not need an etag, unlike updates.
+	 */
+	async deleteProject(projectId: string): Promise<IProjectBatchResult | null> {
+		if (!projectId) {
+			throw new Error('A project id is required to delete a project.');
+		}
+		try {
+			const deletePayload: UpdatePayload = {
+				add: [],
+				addAttachments: [],
+				delete: [projectId],
+				deleteAttachments: [],
+				updateAttachments: [],
+				update: []
+			};
+			const url = `${this.apiUrl}/${updateProjectEndPoint}`;
+			const response = await this.makeRequest('Delete Project', url, 'POST', deletePayload);
+			return (response as IProjectBatchResult) ?? null;
+		} catch (e) {
+			log.error('Delete Project failed: ', e);
+			this.setError('Delete Project', null, e);
+			return null;
+		}
+	}
+
+	private async setProjectClosed(project: IProject, closed: boolean): Promise<IProjectBatchResult | null> {
+		try {
+			const updatedProject: IProject = { ...project, closed };
+			if (closed) {
+				// fromClosed is meaningful only on the restore update; a later
+				// archive must not carry a stale value.
+				delete updatedProject.fromClosed;
+			} else {
+				updatedProject.fromClosed = true;
+			}
+			const updatePayload: UpdatePayload = {
+				add: [],
+				addAttachments: [],
+				delete: [],
+				deleteAttachments: [],
+				updateAttachments: [],
+				update: [updatedProject]
+			};
+			const operation = closed ? 'Archive Project' : 'Restore Project';
+			const url = `${this.apiUrl}/${updateProjectEndPoint}`;
+			const response = await this.makeRequest(operation, url, 'POST', updatePayload);
+			return (response as IProjectBatchResult) ?? null;
+		} catch (e) {
+			const operation = closed ? 'Archive Project' : 'Restore Project';
+			log.error(`${operation} failed: `, e);
+			this.setError(operation, null, e);
+			return null;
 		}
 	}
 
@@ -511,7 +733,7 @@ export class Tick {
 				reminders: triggers.map(t => ({ id: ObjectID().toHexString(), trigger: t })),
 				repeatFlag: task.repeatFlag ? task.repeatFlag : null as unknown as string,
 				priority: task.priority ? task.priority : 0,
-				status: task.status ? task.status : 0,
+				status: normalizeTaskStatus(task.status),
 				items: task.items ? task.items : [],
 				progress: task.progress ? task.progress : 0,
 				modifiedTime: task.modifiedTime ? task.modifiedTime : new Date().toISOString().replace('Z', '+0000'),
@@ -587,7 +809,7 @@ export class Tick {
 				})),
 				repeatFlag: jsonOptions.repeatFlag ? jsonOptions.repeatFlag : null as unknown as string,
 				priority: jsonOptions.priority ? jsonOptions.priority : 0,
-				status: jsonOptions.status ? jsonOptions.status : 0,
+				status: normalizeTaskStatus(jsonOptions.status),
 				items: jsonOptions.items ? jsonOptions.items : [],
 				progress: jsonOptions.progress ? jsonOptions.progress : 0,
 				modifiedTime: jsonOptions.modifiedTime ? jsonOptions.modifiedTime : new Date().toISOString().replace('Z', '+0000'),
@@ -757,7 +979,7 @@ export class Tick {
 				requestOptions = this.createLoginRequestOptions(url, body);
 			} else {
 				if (!this.cookieHeader) {
-					this.cookieHeader = window.localStorage.getItem('TTS_Cookies') ?? '';
+					this.cookieHeader = readCookieHeader(this.cookieStorageKey);
 				}
 				requestOptions = this.createRequestOptions(method, url, body);
 			}
@@ -766,11 +988,18 @@ export class Tick {
 				this.setError(operation, result, null);
 				return null;
 			}
-			this.cookies =
-				(result.headers['set-cookie'] as unknown as string[]) ?? [];
-			this.cookieHeader = this.cookies.join('; ') + ';';
-			window.localStorage.setItem('TTS_Cookies', this.cookieHeader);
-			return result.json;
+			const setCookie = result.headers['set-cookie'];
+			this.cookies = Array.isArray(setCookie)
+				? setCookie.map(String)
+				: setCookie ? [String(setCookie)] : [];
+			// Only replace the stored header when the server actually sent cookies;
+			// otherwise an empty response would clobber this vault's session header.
+			if (this.cookies.length > 0) {
+				this.cookieHeader = this.cookies.join('; ') + ';';
+				writeCookieHeader(this.cookieStorageKey, this.cookieHeader);
+			}
+			// Parse once at the API boundary; requestUrl's `json` getter is typed `any`.
+			return result.text ? (JSON.parse(result.text) as unknown) : null;
 		} catch (error) {
 			this.setError(operation, null, error);
 			log.error(error);
@@ -802,11 +1031,19 @@ export class Tick {
 	}
 
 	private createRequestOptions(method: string, url: string, body: unknown) {
+		// this.token is authoritative for the session; keep any other cookies
+		// collected from set-cookie responses without duplicating `t=`.
+		const otherCookies = this.cookieHeader
+			.split(';')
+			.map(part => part.trim())
+			.filter(part => part.length > 0 && !part.startsWith('t='))
+			.join('; ');
+		const cookieHeader = `t=${this.token};` + (otherCookies ? otherCookies + ';' : '');
 		let headers = {
 			'Content-Type': 'application/json',
 			'User-Agent': `${this.userAgent}`,
 			'x-device': `${this.deviceAgent}`,
-			'Cookie': 't=' + `${this.token}` + ';' + this.cookieHeader,
+			'Cookie': cookieHeader,
 			't': `${this.token}`
 		};
 		const options: RequestUrlParam = {
@@ -831,10 +1068,10 @@ export class Tick {
 				this._lastError = { operation, statusCode, errorMessage };
 			} else {
 				try {
-					errorMessage = response.json;
+					errorMessage = JSON.parse(response.text) as unknown;
 				} catch {
 					log.debug('Bad JSON response');
-					log.debug('Trying Text.');
+					log.debug('Trying text.');
 					try {
 						errorMessage = this.extractTitleContent(response.text);
 						log.error('Error: ', errorMessage);
@@ -883,12 +1120,12 @@ export class Tick {
 
 	private getXDevice() {
 		const randomID = this.generateRandomID();
-		const randomVersion = 6070;
+		const randomVersion = 8285;
 
 		let xDeviceObject = {
 			platform: 'web',
 			os: 'Windows 10',
-			device: 'Firefox 117.0',
+			device: 'Firefox 162.0',
 			name: '',
 			version: randomVersion,
 			id: randomID,
