@@ -11,16 +11,16 @@ vi.mock('@/db/dexie', () => ({ db: { tasks: { update: (...a: unknown[]) => dbUpd
 vi.mock('@/db/files', () => ({ getFile: vi.fn(async () => undefined) }));
 
 const NOTE = 'Lists/Next Actions.md';
-const LINE = '- [ ] Arrange vaccine #ticktick %%[ticktick_id:: task-1]%% 📅 2026-11-09';
+const LINE = '- [ ] Paint the fence #ticktick %%[ticktick_id:: task-1]%% 📅 2026-11-09';
 
-const DATED_LINE = '- [ ] Arrange vaccine #ticktick %%[ticktick_id:: task-1]%% ✅ 2026-11-09';
+const DATED_LINE = '- [ ] Paint the fence #ticktick %%[ticktick_id:: task-1]%% ✅ 2026-11-09';
 
 function makeDetector(savedStatus: number, recordFile = NOTE, lineStatus = 0) {
 	const api = { OpenTask: vi.fn(), AbandonTask: vi.fn(), CloseTask: vi.fn(), updateTask: vi.fn(), moveTaskProject: vi.fn() };
 	const repo = {
 		loadLocalTaskById: vi.fn().mockResolvedValue({
 			localId: 'tt:task-1', taskId: 'task-1', file: recordFile,
-			task: { id: 'task-1', title: 'Arrange vaccine', projectId: 'p1', status: savedStatus, lineHash: 'old-hash', dateHolder: {} },
+			task: { id: 'task-1', title: 'Paint the fence', projectId: 'p1', status: savedStatus, lineHash: 'old-hash', dateHolder: {} },
 		}),
 		upsertTask: vi.fn(), reopenTask: vi.fn(), closeTask: vi.fn(), abandonTask: vi.fn(),
 	};
@@ -28,7 +28,7 @@ function makeDetector(savedStatus: number, recordFile = NOTE, lineStatus = 0) {
 		taskParser: {
 			hasTickTickId: () => true, hasTickTickTag: () => true, getTickTickId: () => 'task-1',
 			isMarkdownTask: () => true, getLineHash: async () => 'new-hash', preserveTickTickTag: vi.fn(),
-			convertLineToTask: vi.fn(async () => ({ id: 'task-1', title: 'Arrange vaccine', projectId: 'p1', status: lineStatus })),
+			convertLineToTask: vi.fn(async () => ({ id: 'task-1', title: 'Paint the fence', projectId: 'p1', status: lineStatus })),
 			isTitleChanged: () => false, isTagsChanged: () => false, isParentIdChanged: () => false,
 			isStatusChanged: (a: { status: number }, b: { status: number }) => a.status !== b.status,
 			areItemsChanged: () => false, areRemindersChanged: () => false,
@@ -43,7 +43,7 @@ function makeDetector(savedStatus: number, recordFile = NOTE, lineStatus = 0) {
 }
 
 function check(detector: TaskModificationDetector, fromScan: boolean, line = LINE) {
-	const fileMap = { getTaskRecord: () => ({ task: 'Arrange vaccine', taskLines: [line] }) };
+	const fileMap = { getTaskRecord: () => ({ task: 'Paint the fence', taskLines: [line] }) };
 	return (detector as unknown as {
 		checkLineForModifications(fp: string, l: string, n: number, fm: unknown, pd?: unknown, fromScan?: boolean): Promise<boolean>;
 	}).checkLineForModifications(NOTE, line, 0, fileMap, undefined, fromScan);
