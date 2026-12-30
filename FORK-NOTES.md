@@ -20,6 +20,7 @@ What changed in the fork's own parts when upstream's 2.0.17 to 2.0.19 were broug
 - **Held new tasks** also count `[-]` and `[/]` boxes, because the sync now sends those too.
 - The deletion box (list and due day for each task) covers the new `DatabaseIntegrityService` and `FileTaskSyncService`.
 - The database's version did not change, so going back to the 2.0.16 build is a matter of putting its files back.
+- Repairing an old won't-do line keeps the record's time of last change, so a change made in TickTick meanwhile still wins.
 - Upstream's test "round-trips [-] with ❌" (`wontDoStatus.test.ts`) assumes a time zone at or behind UTC. It fails on a Mac east of it and passes with `TZ=UTC`.
 
 ## The fault

@@ -22,6 +22,7 @@ import { TagService } from '@/services/TagService';
 import { TaskModificationDetector } from '@/services/TaskModificationDetector';
 import { VaultSyncCoordinator } from '@/services/VaultSyncCoordinator';
 import { updateSettings } from '@/settings';
+import { resolveTaskConflict } from '@/sync/conflicts';
 import { TaskParser } from '@/taskParser';
 import log from '@/utils/logger';
 import { fakeApp, freshDb } from './harness';
@@ -181,6 +182,15 @@ describe("a note written by 2.0.16 that holds won't-do tasks", () => {
 			expect(task.lineHash).toBe(await new TaskParser(null as never, null as never).getLineHash(repaired(row)));
 			expect(file).toBe(NOTE);
 		}
+	});
+
+	it('keeps the time of the last real change, so a change made in TickTick meanwhile still arrives', async () => {
+		const s = await setUp(ROWS);
+		await s.scan();
+		const saved = await s.saved(WONT_DO.id);
+		expect(saved.updatedAt).toBe(1000);
+		const remote = { ...saved, task: { ...saved.task, status: 0 }, updatedAt: 2000 };
+		expect(resolveTaskConflict(saved, remote).winner).toBe('remote');
 	});
 
 	it('sends nothing when the saved line hash is missing or older than the line', async () => {

@@ -356,7 +356,7 @@ export class TaskModificationDetector {
 				// stale timestamp. Repair it instead of treating the unchanged
 				// line as a user request to reopen the task.
 				if (isCancelledStatus(savedTask.status) && getTaskStatusFromLineText(lineText) !== TASK_STATUS.WONT_DO) {
-					await this.repairWontDoLine(savedTask, localTaskRecord?.file, filepath!, taskNotes);
+					await this.repairWontDoLine(savedTask, localTaskRecord, filepath!, taskNotes);
 					return true;
 				}
 
@@ -428,7 +428,7 @@ export class TaskModificationDetector {
 		// example, put back by a device still on 2.0.16) is repaired, not sent.
 		if (unticked === 'wont-do' && !Object.values(modifications).some(Boolean)
 			&& !(await this.checkForTaskMove(taskId, filepath!)).moved) {
-			await this.repairWontDoLine(savedTask, localTaskRecord?.file, filepath!, taskNotes);
+			await this.repairWontDoLine(savedTask, localTaskRecord, filepath!, taskNotes);
 			return true;
 		}
 
@@ -440,8 +440,8 @@ export class TaskModificationDetector {
 	 * the new line's hash and the date's new key with it, so the next scan sees
 	 * an unchanged line. Nothing is sent to TickTick.
 	 */
-	private async repairWontDoLine(savedTask: ITask, recordedFile: string | undefined, filepath: string, taskNotes: string): Promise<void> {
-		if (!recordedFile) {
+	private async repairWontDoLine(savedTask: ITask, record: LocalTask | undefined, filepath: string, taskNotes: string): Promise<void> {
+		if (!record?.file) {
 			// The line is looked up through the record's note.
 			await this.plugin.taskRepository.upsertTask(savedTask, filepath, Date.now());
 		}
@@ -452,6 +452,12 @@ export class TaskModificationDetector {
 		this.plugin.dateMan?.moveCompletionDateToCancelled(savedTask);
 		savedTask.lineHash = await this.plugin.taskParser.getLineHash(repairedLine + taskNotes) ?? '';
 		await this.plugin.taskRepository.upsertTask(savedTask, filepath, Date.now());
+		if (record?.localId) {
+			// A repair is not an edit: keep the time of the last real change, or
+			// this copy would win over a change made in TickTick meanwhile.
+			const { db } = await import('@/db/dexie');
+			await db.tasks.update(record.localId, { updatedAt: record.updatedAt });
+		}
 	}
 
 	/**
