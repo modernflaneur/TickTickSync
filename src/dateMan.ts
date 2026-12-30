@@ -12,7 +12,7 @@
 // https://forum.obsidian.md/t/task-time-editing-ux-ui-advice/86124/2?u=thesamim
 import type { ITask } from './api/types/Task';
 import log from '@/utils/logger';
-import { TASK_STATUS, isCancelledStatus, isClosedStatus } from '@/taskStatus';
+import { TASK_STATUS, isCancelledStatus, isClosedStatus, normalizeTaskStatus } from '@/taskStatus';
 import { getSettings } from '@/settings';
 import {
 	DATE_EMOJI,
@@ -266,6 +266,23 @@ export class DateMan {
 		}
 	}
 
+	/**
+	 * Brainforest fork: put a saved won't-do task's completion date where this
+	 * version looks for it (❌). 2.0.16 kept it under completedTime (✅).
+	 */
+	moveCompletionDateToCancelled(task: ITask): void {
+		if (!task.dateHolder || !isCancelledStatus(task.status)) return;
+		const completed = task.completedTime
+			|| task.dateHolder.completedTime?.isoDate
+			|| task.dateHolder.cancelled_date?.isoDate
+			|| '';
+		task.dateHolder = {
+			...task.dateHolder,
+			completedTime: null,
+			cancelled_date: this.getDateAndTime(completed, false, DATE_EMOJI.cancelled_date),
+		};
+	}
+
 	//Strip new data representation format is going to be.
 	//      and also get the times right.
 	stripDatesFromLine(inString: string): string | null {
@@ -378,6 +395,14 @@ export class DateMan {
 			log.error('Cached Task has no dateholder');
 			return true;
 		}
+		// Brainforest fork: TickTick has one completion time. When both sides are
+		// closed with the same status, ✅ and ❌ are that one date, whichever key
+		// either side has it under (2.0.16 kept a won't-do date under ✅).
+		const sameClosedStatus = isClosedStatus(lineTask.status)
+			&& normalizeTaskStatus(lineTask.status) === normalizeTaskStatus(TickTickTask.status);
+		if (sameClosedStatus && this.isCompletionDateChanged(editedTaskDates, cachedTaskDates)) {
+			return true;
+		}
 		const dateKeys = Object.keys(editedTaskDates);
 
 			if (dateKeys) {
@@ -385,6 +410,9 @@ export class DateMan {
 			for (let i = 0; i < dateKeys.length; i++) {
 				const thisKey = dateKeys[i];
 				if (thisKey == 'isAllDay') {
+					continue;
+				}
+				if (sameClosedStatus && (thisKey == 'completedTime' || thisKey == 'cancelled_date')) {
 					continue;
 				}
 				const editedDate = editedTaskDates[thisKey] as date_time_type | null;
@@ -416,6 +444,19 @@ export class DateMan {
 
 		//we're here, nothing's changed.
 		return false;
+	}
+
+	/** Brainforest fork: compare the completion date alone, under either key. */
+	private isCompletionDateChanged(edited: date_holder_type, cached: date_holder_type): boolean {
+		const editedDates = [edited.completedTime, edited.cancelled_date].filter(date => !!date);
+		const cachedDates = [cached.completedTime, cached.cancelled_date].filter(date => !!date);
+		if (editedDates.length === 0 || cachedDates.length === 0) {
+			return editedDates.length !== cachedDates.length;
+		}
+		// A line normally shows the day only, so only the day is compared then.
+		return !editedDates.some(a => cachedDates.some(b => a.hasATime
+			? !this.areDatesDifferent(a.isoDate ?? '', b.isoDate ?? '')
+			: a.date == b.date));
 	}
 
 	//Format date to TickTick Accepted date.

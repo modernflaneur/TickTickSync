@@ -4,6 +4,7 @@ import type TickTickSync from '@/main';
 import type { ITask } from '@/api/types/Task';
 import { deleteFileAndClearTasks } from '@/db/files';
 import { NewFileMap, type ITaskItemRecord } from '@/services/NewFileMap';
+import { settleUntickedLine } from '@/fork/untickedLine';
 import { getSettings } from '@/settings';
 import log from '@/utils/logger';
 
@@ -77,6 +78,7 @@ export class TickTickTaskImportService {
 					const taskRecord = fileMap.getTaskRecord(taskId);
 					//NB: lineNumber = 0 is only safe because we KNOW we have a task record.
 					const lineTask = await this.plugin.taskParser?.convertLineToTask(lineText, 0, fileMap.getFilePath(), fileMap, taskRecord);
+					settleUntickedLine(lineText, lineTask, savedTask); // Brainforest fork: only [-] means won't do
 					const merged = { ...savedTask, ...lineTask };
 					Object.assign(lineTask, merged);
 					// Reminders have no other in-line source here: carry them over

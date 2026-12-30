@@ -25,6 +25,7 @@ import type { LocalTask } from '@/db/schema';
 import { NewFileMap, type ITaskItemRecord, type ITaskRecord } from '@/services/NewFileMap';
 import { FolderSyncService } from '@/services/FolderSyncService';
 import { getSettings } from '@/settings';
+import { keepSavedCompletion, settleUntickedLine, withoutCompletionDates } from '@/fork/untickedLine';
 import log from '@/utils/logger';
 import ObjectID from 'bson-objectid';
 import { normalizeRepeatFlag } from '@/utils/RecurrenceConverter';
@@ -130,6 +131,7 @@ export class TaskModificationDetector {
 					fileMap,
 					null
 				);
+				settleUntickedLine(lineTxt, currentTask); // Brainforest fork: only [-] means won't do
 
 				// Create task in TickTick
 				const newTask = await this.plugin.tickTickRestAPI?.createTask(currentTask) as ITask | null;
@@ -354,7 +356,7 @@ export class TaskModificationDetector {
 				// stale timestamp. Repair it instead of treating the unchanged
 				// line as a user request to reopen the task.
 				if (isCancelledStatus(savedTask.status) && getTaskStatusFromLineText(lineText) !== TASK_STATUS.WONT_DO) {
-					await this.plugin.fileOperation?.abandonTaskInTheFile(taskId);
+					await this.repairWontDoLine(savedTask, localTaskRecord?.file, filepath!, taskNotes);
 					return true;
 				}
 
@@ -375,6 +377,10 @@ export class TaskModificationDetector {
 		// TaskParser.preserveTickTickTag).
 		this.plugin.taskParser?.preserveTickTickTag(lineTask, savedTask);
 
+		// Brainforest fork: an unticked box with a done date is an old won't-do
+		// line only when the saved task is won't do; otherwise the task is open.
+		const unticked = lineTask ? settleUntickedLine(lineText, lineTask, savedTask) : null;
+
 		// Brainforest fork: TickTick's "done" wins over an old unticked line.
 		// A whole-note scan is not an edit, so a line that still shows a task
 		// as open while TickTick has it done is stale (the note missed the
@@ -383,13 +389,11 @@ export class TaskModificationDetector {
 		// TickTick at the next vault sync. Reopening still works by clicking
 		// the box or editing the line (those paths don't come through here
 		// with fromScan).
-		// The same goes for an unticked line with a done date, which upstream
-		// (2.0.17 and later) reads as "won't do": that is a guess from the
-		// date, so a scan never sends it either.
+		// The same goes for an unticked line that still has a done date.
 		const boxIsOpen = isOpenStatus(getTaskStatusFromLineText(lineText) ?? lineTask?.status);
 		if (fromScan && lineTask && boxIsOpen && savedTask.status !== undefined
-			&& normalizeTaskStatus(lineTask.status) !== normalizeTaskStatus(savedTask.status)) {
-			log.warn(`Not changing the status of task ${taskId} from an unticked line in ${filepath}: TickTick has another status. The line will be rewritten from TickTick.`);
+			&& (unticked === 'open' || normalizeTaskStatus(lineTask.status) !== normalizeTaskStatus(savedTask.status))) {
+			log.warn(`Not sending the unticked line of task ${taskId} in ${filepath}: its status or done date doesn't match TickTick. The line will be rewritten from TickTick.`);
 			if (localTaskRecord?.localId && localTaskRecord.file === filepath) {
 				const { db } = await import('@/db/dexie');
 				await db.tasks.update(localTaskRecord.localId, { lastVaultSync: 0 });
@@ -406,10 +410,48 @@ export class TaskModificationDetector {
 			savedTask.lineHash = newHash!;
 		}
 
+		// Brainforest fork: the completion date of an unticked line is never an
+		// edit. An old won't-do line keeps the saved one; for a reopened task the
+		// status change alone clears it, as in 2.0.16.
+		let comparedWith = savedTask;
+		if (unticked === 'wont-do') {
+			this.plugin.dateMan?.moveCompletionDateToCancelled(savedTask);
+			keepSavedCompletion(lineTask, savedTask);
+		} else if (unticked === 'open') {
+			comparedWith = { ...savedTask, dateHolder: withoutCompletionDates(savedTask.dateHolder) };
+		}
+
 		// Detect what changed
-		const modifications = this.detectModifications(lineTask, savedTask, taskRecord);
+		const modifications = this.detectModifications(lineTask, comparedWith, taskRecord);
+
+		// Brainforest fork: an old won't-do line that is otherwise unchanged (for
+		// example, put back by a device still on 2.0.16) is repaired, not sent.
+		if (unticked === 'wont-do' && !Object.values(modifications).some(Boolean)
+			&& !(await this.checkForTaskMove(taskId, filepath!)).moved) {
+			await this.repairWontDoLine(savedTask, localTaskRecord?.file, filepath!, taskNotes);
+			return true;
+		}
 
 		return await this.applyModifications(lineTask, savedTask, modifications, filepath!, taskId, newHash ?? '');
+	}
+
+	/**
+	 * Brainforest fork: rewrite an old won't-do line as `[-] … ❌ date` and save
+	 * the new line's hash and the date's new key with it, so the next scan sees
+	 * an unchanged line. Nothing is sent to TickTick.
+	 */
+	private async repairWontDoLine(savedTask: ITask, recordedFile: string | undefined, filepath: string, taskNotes: string): Promise<void> {
+		if (!recordedFile) {
+			// The line is looked up through the record's note.
+			await this.plugin.taskRepository.upsertTask(savedTask, filepath, Date.now());
+		}
+		const repairedLine = await this.plugin.fileOperation?.abandonTaskInTheFile(savedTask.id);
+		if (!repairedLine) {
+			return;
+		}
+		this.plugin.dateMan?.moveCompletionDateToCancelled(savedTask);
+		savedTask.lineHash = await this.plugin.taskParser.getLineHash(repairedLine + taskNotes) ?? '';
+		await this.plugin.taskRepository.upsertTask(savedTask, filepath, Date.now());
 	}
 
 	/**

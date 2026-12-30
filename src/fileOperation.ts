@@ -83,7 +83,8 @@ export class FileOperation {
 	 * Rewrite a task line for a new status. Dates are rewritten too: DONE uses
 	 * ✅ and CANCELLED uses ❌, while reopening removes both.
 	 */
-	private async setTaskStatusInTheFile(taskId: string, status: number): Promise<void> {
+	// Brainforest fork: returns the line as it now is, so a repair can save its hash.
+	private async setTaskStatusInTheFile(taskId: string, status: number): Promise<string | undefined> {
 		const filepath = await this.plugin.fileTaskQueries.getFilepathForTask(taskId);
 		if (!filepath) return;
 
@@ -96,14 +97,17 @@ export class FileOperation {
 			status
 		}) : null;
 
+		let writtenLine: string | undefined;
 		await this.editLineInFile(file, (line) => {
 			if (!(line.includes(taskId) && this.plugin.taskParser?.hasTickTickTag(line))) {
 				return null;
 			}
 			let updatedLine = replaceTaskCheckbox(line, status, task?.checkboxCharacter);
 			updatedLine = this.plugin.dateMan?.stripCompletionDatesFromLine(updatedLine) ?? updatedLine;
-			return dateToken ? `${updatedLine} ${dateToken}` : updatedLine;
+			writtenLine = dateToken ? `${updatedLine} ${dateToken}` : updatedLine;
+			return writtenLine;
 		});
+		return writtenLine;
 	}
 
 	//Complete a task and mark it as completed
@@ -112,8 +116,8 @@ export class FileOperation {
 	}
 
 	// Mark a task as won't do (cancelled) in the file
-	async abandonTaskInTheFile(taskId: string): Promise<void> {
-		await this.setTaskStatusInTheFile(taskId, TASK_STATUS.WONT_DO);
+	async abandonTaskInTheFile(taskId: string): Promise<string | undefined> {
+		return await this.setTaskStatusInTheFile(taskId, TASK_STATUS.WONT_DO);
 	}
 
 	// uncheck completed/cancelled tasks
