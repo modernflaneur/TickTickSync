@@ -71,6 +71,19 @@ describe('pullFromTickTick field mapping and echo detection', () => {
 		vi.clearAllMocks();
 	});
 
+	it('keeps the answer "leave my line" when the same deletion is sent again (Brainforest fork)', async () => {
+		const modified = '2030-05-15T12:00:00.000Z', later = Date.parse(modified);
+		mockApi.getUpdatedTasks.mockResolvedValue({ update: [{ id: 'task-1', modifiedTime: modified, deleted: 1 }], delete: [] });
+		const pulled = async (deletionKept?: number) => {
+			const row = { localId: 'l', taskId: 'task-1', task: { id: 'task-1' }, file: 'Kites.md', deleted: true, updatedAt: 1000, deletionKept };
+			vi.mocked(db.tasks.where).mockReturnValue({ anyOf: () => ({ toArray: () => Promise.resolve([row]) }) } as never);
+			await pullFromTickTick(mockApi as never, mockMeta as never);
+			return (vi.mocked(db.tasks.bulkPut).mock.calls.at(-1)![0] as unknown as { deletionKept?: number; updatedAt: number }[])[0];
+		};
+		expect(await pulled(1000)).toMatchObject({ deletionKept: later, updatedAt: later });
+		expect((await pulled(undefined)).deletionKept).toBeUndefined();
+	});
+
 	it('should correctly map modifiedTime to updatedAt and use "ticktick" as default deviceId', async () => {
 		const now = new Date();
 		const modifiedTimeString = now.toISOString();

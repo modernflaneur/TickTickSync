@@ -94,6 +94,17 @@ Each was committed on its own, with its tests.
 - A path the vault doesn't list is checked on disk before it counts as gone. So a lagging file list, or a path that differs only in letter case on the Mac's disk, never clears a live entry.
 - While the plugin runs, after a note is deleted or renamed, its old entry is removed when nothing needs it (no list, no task recorded in it). This is what Brainforest's "Tidy TickTickSync entries" did. Entries with tasks or a list are left to the plugin's own handling, as before, and the next start-up clears what is left.
 
+### 4. The "tasks deleted from TickTick" box asks once (1 January 2027)
+
+**Why:** a task deleted in TickTick keeps its record, and the record names its note until its line is removed. Every sync asked about every such record. Cancel was written down nowhere, so the next sync asked again; it also asked about lines that had already left the note, for example removed on the other Mac.
+
+- Cancel is kept with the record (`deletionKept`, the time of that deletion). The line stays, and that deletion is never asked about again. A task restored and deleted once more has a new time, so it asks.
+- A line that has already left its note is not asked about (`VaultSyncCoordinator.lineHasLeftNote`). A note that is gone or can't be read still asks, and its record stays as it was.
+- The other box, "The tasks were removed from the file", leaves out tasks that are already deleted in TickTick (`TaskDeletionHandler.findMissingTaskIds`).
+- Each device keeps its own answer, as each keeps its own record: the other Mac may ask once too.
+
+Tests: `VaultSyncCoordinator.test.ts`, `taskDeletionHandler.deleted.test.ts`, `pull_field_mapping.test.ts`.
+
 ## Clashes: how the rebuild handles them
 
 It never guesses and never moves or deletes text.

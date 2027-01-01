@@ -171,7 +171,10 @@ export class VaultSyncCoordinator {
 			const group = fileGroups.get(targetFile)!;
 
 			if (lt.deleted) {
-				if (lt.file) {
+				// Brainforest fork: ask once. A line the user chose to keep, or
+				// one that has already left its note, needs no question.
+				if (lt.file && lt.deletionKept !== lt.updatedAt
+					&& !(await this.lineHasLeftNote(lt.file, task.id || lt.taskId, sourceFileLinesCache))) {
 					group.toDelete.push(task);
 				}
 			} else if (matchesFilter) {
@@ -207,6 +210,15 @@ export class VaultSyncCoordinator {
 
 		// Handle deletions with user confirmation
 		const proceedWithDeletions = await this.confirmDeletions(fileGroups, movedTaskIds);
+		if (!proceedWithDeletions) {
+			// Brainforest fork: remember the answer, or every sync asks again.
+			const kept = new Set([...fileGroups.values()].flatMap(group => group.toDelete.map(task => task.id)));
+			for (const lt of tasks) {
+				if (lt.deleted && lt.file && kept.has(lt.task.id || lt.taskId)) {
+					dbUpdates.push({ localId: lt.localId, changes: { deletionKept: lt.updatedAt } });
+				}
+			}
+		}
 
 		// Process each file group
 		await this.processFileGroups(fileGroups, proceedWithDeletions, tasks, dbUpdates, sourceLinesByTaskId);
@@ -435,10 +447,21 @@ export class VaultSyncCoordinator {
 		const confirmed = await modal.showModal();
 
 		if (!confirmed) {
-			new Notice('Tasks will not be deleted from vault.', 5000);
+			new Notice('These tasks stay in your notes. You won\'t be asked about them again.', 5000);
 		}
 
 		return confirmed;
+	}
+
+	/**
+	 * Brainforest fork: true only when the note was read and the task's id is
+	 * nowhere in it. A note that is gone or can't be read still asks.
+	 */
+	private async lineHasLeftNote(filePath: string, taskId: string, cache: Map<string, string[]>): Promise<boolean> {
+		if (!taskId) return false;
+		await this.readTaskLineFromFile(filePath, taskId, cache);
+		const lines = cache.get(filePath);
+		return !!lines && !lines.some(line => line.toLowerCase().includes(taskId.toLowerCase()));
 	}
 
 	/**

@@ -83,6 +83,11 @@ export async function pullFromTickTick(
 			file: local?.file ?? "",
 			source: "ticktick",
 			deleted: rt.deleted === 1,
+			// Brainforest fork: the same deletion sent again keeps the answer
+			// "leave my line" (VaultSyncCoordinator).
+			deletionKept: rt.deleted === 1 && local?.deleted && local.deletionKept === local.updatedAt
+				? remoteUpdatedAt
+				: undefined,
 			// A status change must always be rewritten to the vault, even when
 			// TickTick did not advance modifiedTime or the local clock makes
 			// the old lastVaultSync look newer than the remote update.

@@ -102,7 +102,9 @@ export class TaskDeletionHandler {
 
 		// Get taskIds that should be in this file (from database)
 		const tasksInFile = await this.fileTaskQueries.getTasksInFile(filePath);
-		const dbTaskIds = tasksInFile.map(lt => lt.taskId).filter(id => !!id);
+		// Brainforest fork: a task already deleted in TickTick has nothing left to
+		// delete there, so a line of it that is gone asks nothing.
+		const dbTaskIds = tasksInFile.filter(lt => !lt.deleted).map(lt => lt.taskId).filter(id => !!id);
 
 		// Find tasks in DB but not in file
 		let missingTaskIds = dbTaskIds.filter(taskId =>

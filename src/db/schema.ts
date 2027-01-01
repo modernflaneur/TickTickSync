@@ -29,6 +29,9 @@ export type LocalTask = {
 	lastModifiedByDeviceId?: string;
 
 	deleted?: boolean;
+	// Brainforest fork: the `updatedAt` of the deletion whose vault line the
+	// user chose to keep. A later deletion has another `updatedAt`, so it asks.
+	deletionKept?: number;
 	file: string;
 
 	source: "ticktick" | "obsidian";

@@ -4,6 +4,7 @@ import { VaultSyncCoordinator } from '@/services/VaultSyncCoordinator';
 import { db } from '@/db/dexie';
 import { getFile, getFilepathForProjectId } from '@/db/files';
 import { getSettings } from '@/settings';
+import { TaskDeletionModal } from '@/modals/TaskDeletionModal';
 import type { LocalTask } from '@/db/schema';
 import type { ITask } from '@/api/types/Task';
 
@@ -310,6 +311,79 @@ describe('VaultSyncCoordinator', () => {
 
 			expect(result).toBe(true);
 			expect(coordinatorPrivates().plugin.fileTaskQueries.getDeletionItems).toHaveBeenCalledWith(['deleted-1']);
+		});
+	});
+
+	describe('a task deleted in TickTick asks once (Brainforest fork)', () => {
+		const LINE = '- [ ] Paper kites #ticktick %%[ticktick_id:: task-1]%%';
+		let row: LocalTask;
+		let note: string | null;
+		let answer: boolean;
+		const removed = vi.fn().mockResolvedValue(['task-1']);
+		const asked = () => vi.mocked(TaskDeletionModal).mock.calls.length;
+
+		async function sync(): Promise<void> {
+			vi.mocked(db.tasks.toArray).mockResolvedValue([row]);
+			vi.mocked(db.projects.toArray).mockResolvedValue([{ id: 'proj-1' }] as never);
+			const app = { vault: {
+				getAbstractFileByPath: vi.fn(() => (note === null ? null : new TFile())),
+				cachedRead: vi.fn(() => Promise.resolve(note)),
+			} };
+			const plugin = {
+				fileTaskQueries: { getDeletionItems: vi.fn().mockResolvedValue([{ title: 'Paper kites' }]) },
+				fileOperation: { deleteTasksFromSpecificFile: removed },
+			};
+			await new VaultSyncCoordinator(app as unknown, plugin as unknown, undefined).syncVaultWithDatabase();
+		}
+
+		beforeEach(() => {
+			row = makeLocalTask({ deleted: true, file: 'Kites.md', updatedAt: 1000 });
+			note = `# Kites\n${LINE}`;
+			answer = false;
+			vi.mocked(TaskDeletionModal).mockImplementation(function () {
+				return { showModal: vi.fn(() => Promise.resolve(answer)) };
+			} as never);
+			vi.mocked(db.tasks.update).mockImplementation(((_id: string, changes: Partial<LocalTask>) => {
+				row = { ...row, ...changes };
+				return Promise.resolve(1);
+			}) as never);
+		});
+
+		it('is not asked again after Cancel, and keeps the line and its record', async () => {
+			await sync();
+			await sync();
+			expect(asked()).toBe(1);
+			expect(removed).not.toHaveBeenCalled();
+			expect(row.file).toBe('Kites.md');
+		});
+
+		it('asks again when the task is restored and deleted once more', async () => {
+			await sync();
+			row = { ...row, updatedAt: 2000 };
+			await sync();
+			expect(asked()).toBe(2);
+		});
+
+		it('removes the line after a yes, and never asks again', async () => {
+			answer = true;
+			await sync();
+			await sync();
+			expect(asked()).toBe(1);
+			expect(removed).toHaveBeenCalledTimes(1);
+			expect(row.file).toBe('');
+		});
+
+		it('does not ask about a line that has already left its note', async () => {
+			note = '# Kites';
+			await sync();
+			expect(asked()).toBe(0);
+			expect(row.file).toBe('Kites.md');
+		});
+
+		it('still asks when the note is gone', async () => {
+			note = null;
+			await sync();
+			expect(asked()).toBe(1);
 		});
 	});
 
