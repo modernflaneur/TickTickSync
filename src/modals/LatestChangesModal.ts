@@ -68,7 +68,6 @@ export class LatestChangesModal extends Modal {
 				confirmBtn.setButtonText(this.confirmLabel);
 				confirmBtn.onClick(() => {
 					this.result = true;
-					this.onSubmit(this.result);
 					this.close();
 				});
 			});
@@ -83,6 +82,9 @@ export class LatestChangesModal extends Modal {
 		this.titleEl.empty();
 		this.contentEl.empty();
 		super.onClose();
+		// Brainforest fork: loading waits for this notice, so every way of closing
+		// it (the button, the cross, Escape, a click outside) lets loading go on.
+		this.onSubmit(this.result);
 		if (this.resolvePromise) {
 			this.resolvePromise(this.result);
 		}

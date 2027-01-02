@@ -111,6 +111,7 @@ export default class TickTickSync extends Plugin {
 	private syncIntervalId?: number;
 	private markdownProcessor?: MarkdownProcessor;
 	private unloaded = false;
+	private latestChangesModal?: LatestChangesModal;
 
 	async onload() {
 		this.app.workspace.onLayoutReady(async () => {
@@ -250,6 +251,7 @@ export default class TickTickSync extends Plugin {
 
 	onunload() {
 		this.unloaded = true;
+		this.latestChangesModal?.close();
 		super.onunload();
 		// registerInterval handles cleanup of syncIntervalId automatically
 		//NEW: Cleanup event handler
@@ -1030,8 +1032,10 @@ export default class TickTickSync extends Plugin {
 	private async LatestChangesModal(notableChanges: string[][]) {
 		return await new Promise<boolean>(resolve => {
 			const myModal = new LatestChangesModal(this.app, notableChanges, (result) => {
-				resolve(result);
+				// Brainforest fork: closed because the plugin was switched off. Loading must not go on.
+				if (!this.unloaded) resolve(result);
 			});
+			this.latestChangesModal = myModal;
 			myModal.open();
 		});
 

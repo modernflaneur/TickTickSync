@@ -105,6 +105,15 @@ Each was committed on its own, with its tests.
 
 Tests: `VaultSyncCoordinator.test.ts`, `taskDeletionHandler.deleted.test.ts`, `pull_field_mapping.test.ts`.
 
+### 5. Closing the "Latest changes" notice lets the plugin start (2 January 2027)
+
+**Why:** loading waits for this notice, and only its "Got it" button answered. Closed with the cross, Escape or a click outside, the plugin stayed loaded but never synced, with nothing on screen to say so.
+
+- Every way of closing it lets loading go on (`LatestChangesModal.onClose`).
+- Switching the plugin off closes the notice, and the switched-off copy stays asleep.
+
+Tests: `modals/latestChangesModal.test.ts`.
+
 ## Clashes: how the rebuild handles them
 
 It never guesses and never moves or deletes text.
